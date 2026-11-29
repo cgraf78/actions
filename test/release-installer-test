@@ -1081,13 +1081,30 @@ HOME="$android_root/home" XDG_DATA_HOME="$android_root/data" \
 [[ -L "$android_root/prefix/share/man/man1/example-tool.1" ]] ||
   fail "Android install did not use PREFIX/share/man/man1"
 
+# Android x86_64 (the CI emulator) installs its own archive into PREFIX.
+android_x86_version=20260810-180400-5555eeee
+android_x86_archive=$(make_archive "$android_x86_version" android-x86_64 android-x86)
+android_x86_root="$tmp/platform-android-x86_64"
+mkdir -p "$android_x86_root/home" "$android_x86_root/prefix/bin"
+ln -s /usr/bin/env "$android_x86_root/prefix/bin/env"
+ln -s /bin/bash "$android_x86_root/prefix/bin/bash"
+HOME="$android_x86_root/home" XDG_DATA_HOME="$android_x86_root/data" \
+  PREFIX="$android_x86_root/prefix" ANDROID_ROOT=/system \
+  FAKE_UNAME_S=Linux FAKE_UNAME_M=x86_64 FAKE_UNAME_O=Android \
+  PATH="$fake_bin:$PATH" \
+  /bin/bash "$consumer/install.sh" --archive "$android_x86_archive" >/dev/null ||
+  fail "offline install failed for android-x86_64"
+[[ $("$android_x86_root/prefix/bin/example-tool") == android-x86 ]] ||
+  fail "Android x86_64 install did not activate its archive in PREFIX/bin"
+
+# It must still never take a Linux archive, which does not link on Bionic.
 android_x86_out=$(HOME="$tmp/android-x86-home" PREFIX="$tmp/android-x86-prefix" \
   ANDROID_ROOT=/system FAKE_UNAME_S=Linux FAKE_UNAME_M=x86_64 \
   FAKE_UNAME_O=Android PATH="$fake_bin:$PATH" \
   /bin/bash "$consumer/install.sh" --archive "$archive1" 2>&1) &&
-  fail "Android x86_64 fell back to a Linux release"
-[[ "$android_x86_out" == *'no published release for android-x86_64'* ]] ||
-  fail "Android x86_64 rejection did not explain the missing platform"
+  fail "Android x86_64 accepted a Linux release"
+[[ "$android_x86_out" == *'does not match example-tool and platform android-x86_64'* ]] ||
+  fail "Android x86_64 did not reject the Linux archive by platform: $android_x86_out"
 
 # Run the rendered transport's exact retry options against real HTTP, where a
 # server's Retry-After can override curl's configured retry delay.
@@ -1166,6 +1183,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 printf '%s\n' "$url" >>"$FAKE_CURL_LOG"
+# A release asset the project does not publish: curl -f exits 22 on the 404.
+if [[ -n ${FAKE_CURL_MISSING_SUFFIX:-} && $url == *"$FAKE_CURL_MISSING_SUFFIX" ]]; then
+  exit 22
+fi
 case "$url" in
   https://github.com/example/example-tool/releases/latest)
     [[ -z "$output" ]] || : >"$output"
@@ -1230,6 +1251,27 @@ rm -f "$no_gh_bin/curl" "$no_gh_bin/uname"
 ln -s "$fake_bin/curl" "$no_gh_bin/curl"
 ln -s "$fake_bin/uname" "$no_gh_bin/uname"
 [[ ! -e "$no_gh_bin/gh" ]] || fail "no-gh PATH farm still contains gh"
+
+# A release without android-x86_64 (most projects publish only aarch64 for
+# Android) must fail naming that platform, never fetch a Linux archive.
+android_missing_root="$tmp/android-x86-missing"
+mkdir -p "$android_missing_root/home" "$android_missing_root/prefix"
+: >"$tmp/android-missing-curl.log"
+android_missing_out=$(FAKE_CURL_ARCHIVE="$archive1" \
+  FAKE_CURL_CHECKSUM="$archive1.sha256" FAKE_CURL_VERSION="$version1" \
+  FAKE_CURL_MISSING_SUFFIX=-android-x86_64.tar.gz.sha256 \
+  FAKE_CURL_LOG="$tmp/android-missing-curl.log" \
+  FAKE_CURL_ARGS_LOG="$tmp/android-missing-curl-args.log" \
+  FAKE_UNAME_S=Linux FAKE_UNAME_M=x86_64 FAKE_UNAME_O=Android \
+  ANDROID_ROOT=/system HOME="$android_missing_root/home" \
+  PREFIX="$android_missing_root/prefix" PATH="$no_gh_bin" \
+  /bin/bash "$consumer/install.sh" --version "$version1" 2>&1 >/dev/null) &&
+  fail "Android x86_64 installed from a release without that platform"
+[[ "$android_missing_out" == *"release $version1 may not publish android-x86_64"* ]] ||
+  fail "missing android-x86_64 asset was not explained: $android_missing_out"
+if grep -q -- '-linux-' "$tmp/android-missing-curl.log"; then
+  fail "Android x86_64 fetched a Linux archive after its own was missing"
+fi
 
 missing_gh_root="$tmp/missing-gh"
 mkdir -p "$missing_gh_root/home"
