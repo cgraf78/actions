@@ -63,6 +63,83 @@ printf '%s\n' 'http://fr.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
 configure_ubuntu_archive_mirror
 [[ $(<"$APT_MIRROR_LIST") == http://fr.archive.ubuntu.com/ubuntu ]]
 
+# Failover switches only the official archive, to the US country mirror.
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+failover_ubuntu_archive_mirror
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+
+# The country mirror is not a cloud mirror, so the guard leaves a
+# failed-over mirrorlist intact for the rest of the job.
+configure_ubuntu_archive_mirror
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+
+# A cloud mirrorlist is the guard's job, not the failover's.
+printf '%s\n' 'http://azure.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if failover_ubuntu_archive_mirror; then
+  echo 'package-manager-test: failover fired on a cloud mirror' >&2
+  exit 1
+fi
+[[ $(<"$APT_MIRROR_LIST") == http://azure.archive.ubuntu.com/ubuntu ]]
+
+# A country mirror is left alone by the failover too.
+printf '%s\n' 'http://fr.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if failover_ubuntu_archive_mirror; then
+  echo 'package-manager-test: failover fired on a country mirror' >&2
+  exit 1
+fi
+[[ $(<"$APT_MIRROR_LIST") == http://fr.archive.ubuntu.com/ubuntu ]]
+
+# The failover matches the archive host, not the scheme: a plain-http,
+# port-qualified, or differently-cased archive entry fails over the same
+# way.
+printf '%s\n' 'http://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+failover_ubuntu_archive_mirror
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+printf '%s\n' 'http://archive.ubuntu.com:80/ubuntu' >"$APT_MIRROR_LIST"
+failover_ubuntu_archive_mirror
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+printf '%s\n' 'https://ARCHIVE.UBUNTU.COM/ubuntu' >"$APT_MIRROR_LIST"
+failover_ubuntu_archive_mirror
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+
+# ubuntu-ports is a different repository: it must not fail over to the
+# amd64 mirror.
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu-ports' >"$APT_MIRROR_LIST"
+if failover_ubuntu_archive_mirror; then
+  echo 'package-manager-test: failover fired on ubuntu-ports' >&2
+  exit 1
+fi
+[[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu-ports ]]
+
+# A symlinked mirrorlist is left alone, like the guard does: rewriting
+# through the link would modify its target.
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$tmp/mirror-target"
+ln -s "$tmp/mirror-target" "$tmp/apt-mirrors-link"
+APT_MIRROR_LIST="$tmp/apt-mirrors-link"
+if failover_ubuntu_archive_mirror; then
+  echo 'package-manager-test: failover followed a symlinked mirrorlist' >&2
+  exit 1
+fi
+[[ $(<"$tmp/mirror-target") == https://archive.ubuntu.com/ubuntu ]]
+APT_MIRROR_LIST="$tmp/apt-mirrors.txt"
+
+# The production mirrorlist is a single line (the guard collapses cloud
+# lists to one), so the failover rewrites it wholesale like the guard
+# does; a second entry does not survive.
+cat >"$APT_MIRROR_LIST" <<'EOF'
+https://archive.ubuntu.com/ubuntu
+https://deb.debian.org/debian
+EOF
+failover_ubuntu_archive_mirror
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+
+# A missing mirrorlist has nothing to fail over from.
+rm "$APT_MIRROR_LIST"
+if failover_ubuntu_archive_mirror; then
+  echo 'package-manager-test: failover fired without a mirrorlist' >&2
+  exit 1
+fi
+
 # Exercise retry_pkg with real deadlines and signals before the stubbed
 # package-policy cases below. Neither PATH contains a package manager.
 mkdir "$tmp/native" "$tmp/python"
@@ -240,7 +317,11 @@ fi
 # permanent update failure too; the controller reruns at most once
 # and it stays red after that. Any other update exit keeps its native
 # status. Exercise the real invocation shape, with the `sudo` prefix
-# and transport options the prereq actions pass.
+# and transport options the prereq actions pass. Point this case at a
+# country mirror so it keeps testing the plain classification: on the
+# archive mirrorlist the failover would fire first (covered by the
+# failover tests below).
+printf '%s\n' 'http://fr.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
 BOUNDED_STATUS=100
 if retry_pkg sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update >"$tmp/update100.out" 2>"$tmp/update100.err"; then
   echo 'package-manager-test: update failure unexpectedly passed' >&2
@@ -250,6 +331,7 @@ else
 fi
 [[ $status -eq 100 ]]
 grep -Fxq "$PACKAGE_COMMAND_STALL_MARKER" "$tmp/update100.err"
+[[ $(<"$APT_MIRROR_LIST") == http://fr.archive.ubuntu.com/ubuntu ]]
 
 BOUNDED_STATUS=1
 if retry_pkg apt-get update >"$tmp/update1.out" 2>"$tmp/update1.err"; then
@@ -303,6 +385,146 @@ if retry_pkg apt-get update >/dev/null 2>&1; then
 fi
 if grep -Fq -- 'dpkg' "$tmp/bounded.calls"; then
   echo 'package-manager-test: dpkg recovery ran for apt-get update' >&2
+  exit 1
+fi
+
+# Failover tests run under the production default: the earlier tests in
+# this file set PKG_RETRIES=2, and failover timing is defined in bounded
+# attempts, so pin the retry count and the call counts.
+PKG_RETRIES=3
+
+# A stalled archive fails over on the FIRST stall-classified failure and
+# the update succeeds on the fallback: 2 bounded calls (1 stall + 1
+# success), no stall marker, exactly one failover message.
+bounded() {
+  printf '%s\n' "$*" >>"$tmp/bounded.calls"
+  if grep -Fq 'https://archive.ubuntu.com/ubuntu' "$APT_MIRROR_LIST"; then
+    # shellcheck disable=SC2034
+    _pkg_deadline=deadline
+    return 124
+  fi
+  # shellcheck disable=SC2034
+  _pkg_deadline=
+  return 0
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if retry_pkg sudo apt-get update >"$tmp/failover.out" 2>"$tmp/failover.err"; then
+  status=0
+else
+  status=$?
+fi
+[[ $status -eq 0 ]]
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+[[ $(grep -c '' "$tmp/bounded.calls") -eq 2 ]]
+[[ $(grep -c 'failing over to' "$tmp/failover.err") -eq 1 ]]
+if grep -Fq 'infra-stall:' "$tmp/failover.err"; then
+  echo 'package-manager-test: failover success was infrastructure-classified' >&2
+  exit 1
+fi
+
+# If the fallback mirror stalls too, the update still fails with the
+# stall marker, on the fallback mirror: 4 bounded calls (1 stall on the
+# archive + 3 on the fallback), exactly one failover.
+bounded() {
+  printf '%s\n' "$*" >>"$tmp/bounded.calls"
+  # shellcheck disable=SC2034
+  _pkg_deadline=deadline
+  return 124
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if retry_pkg apt-get update >"$tmp/failover-exhausted.out" 2>"$tmp/failover-exhausted.err"; then
+  echo 'package-manager-test: exhausted failover unexpectedly passed' >&2
+  exit 1
+else
+  status=$?
+fi
+[[ $status -eq 124 ]]
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+[[ $(grep -c '' "$tmp/bounded.calls") -eq 4 ]]
+[[ $(grep -c 'failing over to' "$tmp/failover-exhausted.err") -eq 1 ]]
+grep -Fxq "$PACKAGE_COMMAND_STALL_MARKER" "$tmp/failover-exhausted.err"
+
+# An update exit 100 is stall-classified too: a mirror answering with a
+# 5xx page fails over the same way and succeeds on the fallback.
+bounded() {
+  printf '%s\n' "$*" >>"$tmp/bounded.calls"
+  if grep -Fq 'https://archive.ubuntu.com/ubuntu' "$APT_MIRROR_LIST"; then
+    # shellcheck disable=SC2034
+    _pkg_deadline=
+    return 100
+  fi
+  # shellcheck disable=SC2034
+  _pkg_deadline=
+  return 0
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if retry_pkg sudo apt-get update >"$tmp/failover-100.out" 2>"$tmp/failover-100.err"; then
+  status=0
+else
+  status=$?
+fi
+[[ $status -eq 0 ]]
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
+[[ $(grep -c '' "$tmp/bounded.calls") -eq 2 ]]
+if grep -Fq 'infra-stall:' "$tmp/failover-100.err"; then
+  echo 'package-manager-test: exit-100 failover success was infrastructure-classified' >&2
+  exit 1
+fi
+
+# A non-stall update failure never fails over: the mirror is fine, the
+# command is wrong, so the mirrorlist stays on the archive (3 calls,
+# the production retry count).
+bounded() {
+  printf '%s\n' "$*" >>"$tmp/bounded.calls"
+  # shellcheck disable=SC2034
+  _pkg_deadline=
+  return 1
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if retry_pkg apt-get update >"$tmp/no-failover.out" 2>"$tmp/no-failover.err"; then
+  echo 'package-manager-test: update usage failure unexpectedly passed' >&2
+  exit 1
+else
+  status=$?
+fi
+[[ $status -eq 1 ]]
+[[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
+[[ $(grep -c '' "$tmp/bounded.calls") -eq 3 ]]
+if grep -Fq 'infra-stall:' "$tmp/no-failover.err"; then
+  echo 'package-manager-test: usage failure was infrastructure-classified' >&2
+  exit 1
+fi
+if grep -Fq 'failing over to' "$tmp/no-failover.err"; then
+  echo 'package-manager-test: usage failure failed over' >&2
+  exit 1
+fi
+
+# A stalled install never fails over: the guard is update-only. The
+# mirrorlist stays on the archive and the stall marker is printed.
+bounded() {
+  printf '%s\n' "$*" >>"$tmp/bounded.calls"
+  # shellcheck disable=SC2034
+  _pkg_deadline=deadline
+  return 124
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if retry_pkg apt-get install -y bash >"$tmp/no-failover-install.out" 2>"$tmp/no-failover-install.err"; then
+  echo 'package-manager-test: stalled install unexpectedly passed' >&2
+  exit 1
+else
+  status=$?
+fi
+[[ $status -eq 124 ]]
+[[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
+[[ $(grep -c 'apt-get install' "$tmp/bounded.calls") -eq 3 ]]
+grep -Fxq "$PACKAGE_COMMAND_STALL_MARKER" "$tmp/no-failover-install.err"
+if grep -Fq 'failing over to' "$tmp/no-failover-install.err"; then
+  echo 'package-manager-test: install failure failed over' >&2
   exit 1
 fi
 
