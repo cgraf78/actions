@@ -123,7 +123,7 @@ jobs:
         # Keep this in step with the platform prerequisite cap. The shared
         # retry controller recognizes this named network-bootstrap timeout.
         timeout-minutes: 20
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@630e9cd4a6123d81fc2f624dbeb174be5665f4c4
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@c00f55768fa11f20cc5aaba77b13dc01ad1a1b62
         with:
           matrix-name: Ubuntu
           profiles: base,shellcheck
@@ -140,7 +140,7 @@ jobs:
           persist-credentials: false
 
       - name: Validate and lint shell inventory
-        uses: cgraf78/actions/.github/actions/shellcheck-inventory@630e9cd4a6123d81fc2f624dbeb174be5665f4c4
+        uses: cgraf78/actions/.github/actions/shellcheck-inventory@c00f55768fa11f20cc5aaba77b13dc01ad1a1b62
         with:
           inventory-path: ${{ inputs.shellcheck-inventory-path }}
           exclude-codes: ${{ inputs.shellcheck-exclude-codes }}
