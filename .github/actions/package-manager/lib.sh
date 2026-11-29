@@ -85,6 +85,58 @@ configure_ubuntu_archive_mirror() {
     "$_archive_mirror" >&2
 }
 
+# Switch the Ubuntu mirrorlist from the official archive to the US country
+# mirror after the archive itself stalls. On 2026-11-29 the archive
+# accepted connections but stopped serving InRelease for ~40 minutes,
+# failing every scheduled run that morning across five repos even though
+# the bounded attempts all ran: a single mirror is a single point of
+# failure, and retrying the same dead mirror cannot fix that. The country
+# mirror is official Ubuntu infrastructure, independent of both the
+# global archive and the cloud regional mirrors, and
+# `configure_ubuntu_archive_mirror` leaves country mirrors intact, so a
+# failover sticks for the rest of the job instead of being rewritten on
+# the next update call. The production mirrorlist is a single line (the
+# guard collapses cloud lists to one), so the failover rewrites it
+# wholesale like the guard does. Returns 0 when the mirrorlist was
+# switched, 1 when there is nothing to fail over from (no file, a
+# symlink, or a mirrorlist the guard deliberately left alone).
+failover_ubuntu_archive_mirror() {
+  _mirror_list=${APT_MIRROR_LIST:-/etc/apt/apt-mirrors.txt}
+  _failover_mirror=https://us.archive.ubuntu.com/ubuntu
+
+  [ -f "$_mirror_list" ] || return 1
+  [ -L "$_mirror_list" ] && return 1
+  # Match the archive host, not the full URL: the mirrorlist may name it
+  # over plain http or with a port, and hosts are case-insensitive. The
+  # path must be exactly /ubuntu: ubuntu-ports is a different repository
+  # and must not fail over to the amd64 mirror.
+  if ! grep -Eiq -e '://archive\.ubuntu\.com(:[0-9]+)?/ubuntu$' \
+    -e '://archive\.ubuntu\.com(:[0-9]+)?/ubuntu[[:space:]/]' \
+    "$_mirror_list"; then
+    return 1
+  fi
+
+  if [ -w "$_mirror_list" ]; then
+    printf '%s\n' "$_failover_mirror" >"$_mirror_list"
+  elif [ -n "$SUDO" ]; then
+    printf '%s\n' "$_failover_mirror" | "$SUDO" tee "$_mirror_list" >/dev/null
+  else
+    printf 'cannot fail over Ubuntu mirrorlist: %s\n' \
+      "$_mirror_list" >&2
+    return 1
+  fi
+  # The return value drives control flow in `retry_pkg`: verify the
+  # rewrite landed before reporting success. A failed `sudo tee` (no
+  # NOPASSWD, no-new-privileges container) must not read as a failover,
+  # or the retry burns a full round against the still-dead mirror.
+  # Compare the whole file, not just a grep: a multi-line mirrorlist
+  # that already named the fallback elsewhere would pass a grep after
+  # a failed write.
+  [ "$(cat "$_mirror_list" 2>/dev/null)" = "$_failover_mirror" ] || return 1
+  printf 'package manager: archive mirror stalled; failing over to %s\n' \
+    "$_failover_mirror" >&2
+}
+
 # Print the requested pacman targets that no installed package satisfies, one
 # per line. pacman_install's `pacman -Syu` still upgrades everything already
 # installed, so naming only missing targets changes no package outcome; it only
@@ -326,37 +378,56 @@ retry_pkg() {
     configure_ubuntu_archive_mirror
   fi
   _attempt=1
+  _failover_tried=false
+  _total_attempts=0
   while :; do
     if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
     _pkg_deadline=
     _rc=0
     bounded "$@" || _rc=$?
+    _total_attempts=$((_total_attempts + 1))
     if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
     [ "$_rc" -ne 0 ] || return 0
+    # Only a deadline observed by this supervisor opts the workflow into
+    # an infrastructure rerun. `apt-get update` fetches indexes and
+    # installs nothing; in the prereq actions its sources are
+    # runner-owned, so an exhausted exit 100 is treated the same way: a
+    # mirror answering an InRelease with a 5xx page exits 100 instead of
+    # stalling to the 124 deadline, which is the same transient outage.
+    # This deliberately does not distinguish a permanent update failure
+    # (404, malformed sources) from a transient one: the retry
+    # controller reruns at most once, and a permanent failure stays red
+    # after it. The log classifier still applies its 5xx discrimination
+    # to pre-token logs and to installs, whose exit 100 means held or
+    # broken packages and keeps its native status here. Other update
+    # exits keep theirs too.
+    _stall=false
+    if [ "$_pkg_deadline" = deadline ]; then
+      _stall=true
+    fi
+    if apt_get_update_command "$@" && [ "$_rc" -eq 100 ]; then
+      _stall=true
+    fi
+    # A stalled mirror is a dead mirror, not a flaky command: the same
+    # attempts against it would stall again. Fail over on the first
+    # stall-classified failure, not after exhausting retries against a
+    # mirror that is not serving: a 120s stall is already proof the
+    # mirror is down, and waiting out three attempts against it pushes
+    # the stall marker past the 10-minute step timeouts this repo's own
+    # workflows set (test.yml Install ShellCheck). This is a mirror
+    # change, not another retry of the same failing operation, and it
+    # happens at most once per invocation.
+    if apt_get_update_command "$@" && [ "$_stall" = true ] &&
+      [ "$_failover_tried" = false ] && failover_ubuntu_archive_mirror; then
+      _failover_tried=true
+      _attempt=1
+      continue
+    fi
     if [ "$_attempt" -ge "$PKG_RETRIES" ]; then
-      # Only a deadline observed by this supervisor opts the workflow into
-      # an infrastructure rerun.
-      if [ "$_pkg_deadline" = deadline ]; then
+      if [ "$_stall" = true ]; then
         echo "$PKG_STALL_MARKER" >&2
       fi
-      if apt_get_update_command "$@"; then
-        # `apt-get update` fetches indexes and installs nothing. In the
-        # prereq actions its sources are runner-owned, so an exhausted
-        # exit 100 is treated as infrastructure: a mirror answering an
-        # InRelease with a 5xx page exits 100 instead of stalling to
-        # the 124 deadline, which is the same transient outage. This
-        # deliberately does not distinguish a permanent update failure
-        # (404, malformed sources) from a transient one: the retry
-        # controller reruns at most once, and a permanent failure stays
-        # red after it. The log classifier still applies its 5xx
-        # discrimination to pre-token logs and to installs, whose exit
-        # 100 means held or broken packages and keeps its native
-        # status here. Other update exits keep theirs too.
-        if [ "$_rc" -eq 100 ]; then
-          echo "$PKG_STALL_MARKER" >&2
-        fi
-      fi
-      echo "package command failed after $PKG_RETRIES attempts (exit $_rc): $*" >&2
+      echo "package command failed after $_total_attempts attempts (exit $_rc): $*" >&2
       return "$_rc"
     fi
     _delay=$((_attempt * 5))
