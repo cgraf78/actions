@@ -118,8 +118,10 @@ manual page:   ${XDG_DATA_HOME:-$HOME/.local/share}/man/man1/<binary>.1
 Android/Termux uses the same XDG archive root and publishes commands/manuals
 under `$PREFIX/bin` and `$PREFIX/share/man/man1`. The published platform set is
 `linux-x86_64-musl`, `linux-aarch64-musl`, `macos-x86_64`, `macos-aarch64`, and
-`android-aarch64`. Android is detected before Linux, and an Android x86_64 host
-fails explicitly instead of downloading an incompatible Linux archive.
+`android-aarch64`, plus `android-x86_64` (emulators) for projects whose release
+enables it. Android is detected before Linux, so an Android host never
+downloads an incompatible Linux archive; an Android x86_64 host whose release
+lacks `android-x86_64` fails at the checksum download with that platform named.
 
 ## Ownership and updates
 
