@@ -114,6 +114,10 @@ cp -R "$root/.github/actions/verify-release-scripts" \
   "$actions_source/.github/actions/verify-release-scripts"
 mkdir -p "$actions_source/.github/workflows"
 cat >"$actions_source/.github/workflows/self.yml" <<'YAML'
+# Internal self-check workflow.
+#
+# Verifies the provider's own consumer sync.
+---
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -366,6 +370,150 @@ $(cksum <"$consumer/.github/cgraf78-actions.lock") == "$before_lock" &&
 $(cksum <"$consumer/.github/workflows/test.yml") == "$before_other" ]] ||
   fail "unrepresentable alias rewrote a dependency file"
 git -C "$consumer" rm -f -- .github/workflows/alias.yml >/dev/null || exit "$?"
+
+# A workflow whose document starts after leading comments and a `---`
+# marker reports its use sites at physical lines; yq alone reports
+# document-relative lines.
+leading_workflow="$consumer/.github/workflows/leading.yml"
+cat >"$leading_workflow" <<'YAML' || exit "$?"
+
+# Public interface for real Android/Termux runtime checks.
+#
+# Keep caller-facing policy here.
+---
+name: Leading
+on: [push]
+jobs:
+  example:
+    uses: cgraf78/actions/.github/workflows/shell-ci.yml@main
+YAML
+sed "s|@main|@$want|" "$leading_workflow" >"$tmp/leading-expected" || exit "$?"
+git -C "$consumer" add .github/workflows/leading.yml || exit "$?"
+out=$(GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" 2>&1) &&
+  fail "stale leading-comment pin unexpectedly verified"
+leading_line=$(grep -n '^    uses:' "$leading_workflow" | cut -d: -f1)
+[[ "$out" == *"reference differs from lock: .github/workflows/leading.yml:${leading_line}:"* ]] ||
+  fail "stale leading-comment pin did not identify its use site: $out"
+"$sync" "$consumer" >/dev/null || fail "sync did not repair the leading-comment actions pin"
+cmp -s "$leading_workflow" "$tmp/leading-expected" ||
+  fail "sync of leading-comment spelling did not preserve YAML bytes outside the ref"
+GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" >/dev/null ||
+  fail "updated leading-comment pin did not verify"
+
+# A CRLF workflow whose document starts after a comment and a `---` marker
+# reports its use sites at physical lines; the carriage returns must not
+# end the leading-line scan early.
+crlf_workflow="$consumer/.github/workflows/crlf.yml"
+printf '%s\r\n' \
+  '# Public interface for real Android/Termux runtime checks.' \
+  '---' \
+  'name: Crlf' \
+  'on: [push]' \
+  'jobs:' \
+  '  example:' \
+  '    uses: cgraf78/actions/.github/workflows/shell-ci.yml@main' \
+  >"$crlf_workflow" || exit "$?"
+sed "s|@main|@$want|" "$crlf_workflow" >"$tmp/crlf-expected" || exit "$?"
+git -C "$consumer" add .github/workflows/crlf.yml || exit "$?"
+out=$(GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" 2>&1) &&
+  fail "stale CRLF pin unexpectedly verified"
+crlf_line=$(grep -n '^    uses:' "$crlf_workflow" | cut -d: -f1)
+[[ "$out" == *"reference differs from lock: .github/workflows/crlf.yml:${crlf_line}:"* ]] ||
+  fail "stale CRLF pin did not identify its use site: $out"
+"$sync" "$consumer" >/dev/null || fail "sync did not repair the CRLF actions pin"
+cmp -s "$crlf_workflow" "$tmp/crlf-expected" ||
+  fail "sync of CRLF spelling did not preserve YAML bytes outside the ref"
+GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" >/dev/null ||
+  fail "updated CRLF pin did not verify"
+
+# A `%TAG` directive starts the document for yq's line numbers, so the
+# marker and everything after it already name physical lines.
+tag_workflow="$consumer/.github/workflows/tag.yml"
+cat >"$tag_workflow" <<'YAML' || exit "$?"
+%TAG !e! tag:example.com,2000:app/
+---
+name: Tag
+on: [push]
+jobs:
+  example:
+    uses: cgraf78/actions/.github/workflows/shell-ci.yml@main
+YAML
+sed "s|@main|@$want|" "$tag_workflow" >"$tmp/tag-expected" || exit "$?"
+git -C "$consumer" add .github/workflows/tag.yml || exit "$?"
+out=$(GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" 2>&1) &&
+  fail "stale tag-directive pin unexpectedly verified"
+tag_line=$(grep -n '^    uses:' "$tag_workflow" | cut -d: -f1)
+[[ "$out" == *"reference differs from lock: .github/workflows/tag.yml:${tag_line}:"* ]] ||
+  fail "stale tag-directive pin did not identify its use site: $out"
+"$sync" "$consumer" >/dev/null || fail "sync did not repair the tag-directive actions pin"
+cmp -s "$tag_workflow" "$tmp/tag-expected" ||
+  fail "sync of tag-directive spelling did not preserve YAML bytes outside the ref"
+GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" >/dev/null ||
+  fail "updated tag-directive pin did not verify"
+
+# Content on the same line as the `---` marker is reported with columns
+# relative to the content start, so the rewrite must add the marker width.
+flow_workflow="$consumer/.github/workflows/flow.yml"
+cat >"$flow_workflow" <<'YAML' || exit "$?"
+--- {name: Flow, on: [push], jobs: {example: {uses: cgraf78/actions/.github/workflows/shell-ci.yml@main}}}
+YAML
+sed "s|@main|@$want|" "$flow_workflow" >"$tmp/flow-expected" || exit "$?"
+git -C "$consumer" add .github/workflows/flow.yml || exit "$?"
+out=$(GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" 2>&1) &&
+  fail "stale flow-on-marker pin unexpectedly verified"
+flow_line=$(grep -n 'uses:' "$flow_workflow" | cut -d: -f1)
+[[ "$out" == *"reference differs from lock: .github/workflows/flow.yml:${flow_line}:"* ]] ||
+  fail "stale flow-on-marker pin did not identify its use site: $out"
+"$sync" "$consumer" >/dev/null || fail "sync did not repair the flow-on-marker actions pin"
+cmp -s "$flow_workflow" "$tmp/flow-expected" ||
+  fail "sync of flow-on-marker spelling did not preserve YAML bytes outside the ref"
+GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" >/dev/null ||
+  fail "updated flow-on-marker pin did not verify"
+
+# A trailing comment on the `---` marker swallows the next line under
+# document-relative yq, so the file must be refused rather than
+# synchronized from a document yq misread. Newer yq parses it, so the same
+# file synchronizes there; the expectation follows the installed yq.
+marker_workflow="$consumer/.github/workflows/marker-comment.yml"
+cat >"$marker_workflow" <<'YAML' || exit "$?"
+--- # Public interface for real Android/Termux runtime checks.
+name: MarkerComment
+on: [push]
+jobs:
+  example:
+    uses: cgraf78/actions/.github/workflows/shell-ci.yml@main
+YAML
+git -C "$consumer" add .github/workflows/marker-comment.yml || exit "$?"
+marker_yq_line=$(printf '# c\n---\nuses: value\n' | yq -N -r \
+  'explode(.) | .uses | line' 2>/dev/null) || exit "$?"
+if [[ "$marker_yq_line" == 1 ]]; then
+  cp -p "$marker_workflow" "$tmp/marker-original" || exit "$?"
+  out=$(GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" 2>&1) &&
+    fail "marker-comment workflow unexpectedly verified"
+  [[ "$out" == *'unsupported comment after --- in .github/workflows/marker-comment.yml'* ]] ||
+    fail "marker-comment verification omitted its diagnostic: $out"
+  out=$("$sync" "$consumer" 2>&1) &&
+    fail "marker-comment workflow unexpectedly synchronized"
+  [[ "$out" == *'unsupported comment after --- in .github/workflows/marker-comment.yml'* ]] ||
+    fail "marker-comment sync omitted its diagnostic: $out"
+  cmp -s "$marker_workflow" "$tmp/marker-original" ||
+    fail "refused marker-comment workflow was rewritten"
+elif [[ "$marker_yq_line" == 3 ]]; then
+  sed "s|@main|@$want|" "$marker_workflow" >"$tmp/marker-expected" || exit "$?"
+  out=$(GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" 2>&1) &&
+    fail "stale marker-comment pin unexpectedly verified"
+  marker_line=$(grep -n '^    uses:' "$marker_workflow" | cut -d: -f1)
+  [[ "$out" == *"reference differs from lock: .github/workflows/marker-comment.yml:${marker_line}:"* ]] ||
+    fail "stale marker-comment pin did not identify its use site: $out"
+  "$sync" "$consumer" >/dev/null || fail "sync did not repair the marker-comment actions pin"
+  cmp -s "$marker_workflow" "$tmp/marker-expected" ||
+    fail "sync of marker-comment spelling did not preserve YAML bytes outside the ref"
+  GITHUB_WORKSPACE="$consumer" ACTION_REF="$want" "$verify" >/dev/null ||
+    fail "updated marker-comment pin did not verify"
+else
+  fail "unexpected yq line numbering: $marker_yq_line"
+fi
+git -C "$consumer" rm -f -- .github/workflows/marker-comment.yml >/dev/null || exit "$?"
 
 # Move the source after the parser has received its snapshot. The pending
 # generation must leave this maintainer edit and the old version lock intact.

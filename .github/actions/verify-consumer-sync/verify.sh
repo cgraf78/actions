@@ -113,7 +113,11 @@ while IFS= read -r -d '' relative; do
       "$relative" >&2
     exit 1
   fi
-  references=$(read_actions_references "$definition" "$relative")
+  # Read a snapshot so the offset scan and the parser see the same bytes
+  # even if the definition changes while the verifier runs.
+  definition_snapshot="$scratch/definition"
+  cp -- "$definition" "$definition_snapshot"
+  references=$(read_actions_references "$definition_snapshot" "$relative")
   while IFS=$'\t' read -r row _ style controls value; do
     [[ -n "$row" ]] || continue
     checked=$((checked + 1))
