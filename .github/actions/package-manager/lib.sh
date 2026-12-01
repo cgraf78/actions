@@ -50,69 +50,26 @@ else
   SUDO=
 fi
 
-configure_ubuntu_archive_mirror() {
-  _mirror_list=${APT_MIRROR_LIST:-/etc/apt/apt-mirrors.txt}
-  _archive_mirror=https://archive.ubuntu.com/ubuntu
-
-  # GitHub's Ubuntu runner mirrorlist currently prefers a cloud regional
-  # mirror (Azure, or the EC2 mirror on AWS-hosted runners). When that
-  # endpoint accepts connections but stops serving, apt's fallback still
-  # leaves package requests assigned to it, so a slow mirror stalls the
-  # whole install past the bounded command timeout. Use Ubuntu's official
-  # archive directly. A file naming a cloud regional mirror is replaced
-  # wholesale with the official archive; official country mirrors,
-  # mirrorlists that already point at the official archive, and
-  # non-mirrorlist configurations stay intact.
-  # Match the host, not the path, so port-qualified entries are caught too;
-  # the match is case-insensitive because DNS hostnames are.
-  if [ ! -f "$_mirror_list" ] || [ -L "$_mirror_list" ] ||
-    ! grep -Fiq -e 'azure.archive.ubuntu.com' \
-      -e '.ec2.archive.ubuntu.com' -e '.gce.archive.ubuntu.com' \
-      "$_mirror_list"; then
-    return 0
-  fi
-
-  if [ -w "$_mirror_list" ]; then
-    printf '%s\n' "$_archive_mirror" >"$_mirror_list"
-  elif [ -n "$SUDO" ]; then
-    printf '%s\n' "$_archive_mirror" | "$SUDO" tee "$_mirror_list" >/dev/null
-  else
-    printf 'cannot replace unreliable Ubuntu mirrorlist: %s\n' \
-      "$_mirror_list" >&2
-    return 1
-  fi
-  printf 'package manager: using %s instead of cloud mirrorlist\n' \
-    "$_archive_mirror" >&2
-}
-
-# Switch the Ubuntu mirrorlist from the official archive to the US country
-# mirror after the archive itself stalls. On 2026-11-29 the archive
-# accepted connections but stopped serving InRelease for ~40 minutes,
-# failing every scheduled run that morning across five repos even though
-# the bounded attempts all ran: a single mirror is a single point of
-# failure, and retrying the same dead mirror cannot fix that. The country
-# mirror is official Ubuntu infrastructure, independent of both the
-# global archive and the cloud regional mirrors, and
-# `configure_ubuntu_archive_mirror` leaves country mirrors intact, so a
-# failover sticks for the rest of the job instead of being rewritten on
-# the next update call. The production mirrorlist is a single line (the
-# guard collapses cloud lists to one), so the failover rewrites it
-# wholesale like the guard does. Returns 0 when the mirrorlist was
-# switched, 1 when there is nothing to fail over from (no file, a
-# symlink, or a mirrorlist the guard deliberately left alone).
+# Keep the runner's mirror until it stops serving. Both cloud mirrors and
+# the public archive have stalled independently, including a public archive
+# outage while the runner's Azure mirror served both indexes and packages.
+# Overwrite the list on a proven stall: retaining the old entry lets apt
+# assign more requests to the stalled server. The successful mirror remains
+# selected for the subsequent package install.
 failover_ubuntu_archive_mirror() {
   _mirror_list=${APT_MIRROR_LIST:-/etc/apt/apt-mirrors.txt}
-  _failover_mirror=https://us.archive.ubuntu.com/ubuntu
 
   [ -f "$_mirror_list" ] || return 1
   [ -L "$_mirror_list" ] && return 1
-  # Match the archive host, not the full URL: the mirrorlist may name it
-  # over plain http or with a port, and hosts are case-insensitive. The
-  # path must be exactly /ubuntu: ubuntu-ports is a different repository
-  # and must not fail over to the amd64 mirror.
-  if ! grep -Eiq -e '://archive\.ubuntu\.com(:[0-9]+)?/ubuntu$' \
-    -e '://archive\.ubuntu\.com(:[0-9]+)?/ubuntu[[:space:]/]' \
+  # Only fail over a list with a known Ubuntu mirror. Match the host
+  # case-insensitively, without treating ubuntu-ports as the same archive.
+  if grep -Eiq '^[[:space:]]*https?://(azure\.|[[:alnum:]-]+\.(ec2|gce)\.)archive\.ubuntu\.com(:[0-9]+)?/ubuntu/?([[:space:]]|$)' \
     "$_mirror_list"; then
+    _failover_mirror=https://archive.ubuntu.com/ubuntu
+  elif grep -Eiq '^[[:space:]]*https?://archive\.ubuntu\.com(:[0-9]+)?/ubuntu/?([[:space:]]|$)' \
+    "$_mirror_list"; then
+    _failover_mirror=https://us.archive.ubuntu.com/ubuntu
+  else
     return 1
   fi
 
@@ -133,7 +90,7 @@ failover_ubuntu_archive_mirror() {
   # that already named the fallback elsewhere would pass a grep after
   # a failed write.
   [ "$(cat "$_mirror_list" 2>/dev/null)" = "$_failover_mirror" ] || return 1
-  printf 'package manager: archive mirror stalled; failing over to %s\n' \
+  printf 'package manager: Ubuntu mirror stalled; failing over to %s\n' \
     "$_failover_mirror" >&2
 }
 
@@ -363,7 +320,7 @@ bounded() {
 
 # Whether the requested command is an `apt-get update`: the one
 # `apt-get` invocation whose failure modes are index-fetch failures
-# rather than package semantics. Both the mirror guard and the stall
+# rather than package semantics. Both mirror failover and the stall
 # classification use this single definition so they cannot diverge.
 apt_get_update_command() {
   case "$*" in
@@ -374,18 +331,13 @@ apt_get_update_command() {
 
 retry_pkg() {
   if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
-  if apt_get_update_command "$@"; then
-    configure_ubuntu_archive_mirror
-  fi
   _attempt=1
-  _failover_tried=false
-  _total_attempts=0
+  _attempt_limit=$PKG_RETRIES
   while :; do
     if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
     _pkg_deadline=
     _rc=0
     bounded "$@" || _rc=$?
-    _total_attempts=$((_total_attempts + 1))
     if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
     [ "$_rc" -ne 0 ] || return 0
     # Only a deadline observed by this supervisor opts the workflow into
@@ -408,30 +360,28 @@ retry_pkg() {
     if apt_get_update_command "$@" && [ "$_rc" -eq 100 ]; then
       _stall=true
     fi
-    # A stalled mirror is a dead mirror, not a flaky command: the same
-    # attempts against it would stall again. Fail over on the first
-    # stall-classified failure, not after exhausting retries against a
-    # mirror that is not serving: a 120s stall is already proof the
-    # mirror is down, and waiting out three attempts against it pushes
-    # the stall marker past the 10-minute step timeouts this repo's own
-    # workflows set (test.yml Install ShellCheck). This is a mirror
-    # change, not another retry of the same failing operation, and it
-    # happens at most once per invocation.
+    # A stall should try another mirror instead of spending the remaining
+    # watchdogs on the same one. The first switch can use the one extra
+    # attempt reserved for failover. Further switches consume an ordinary
+    # retry, so the previous overall watchdog budget is unchanged.
     if apt_get_update_command "$@" && [ "$_stall" = true ] &&
-      [ "$_failover_tried" = false ] && failover_ubuntu_archive_mirror; then
-      _failover_tried=true
-      _attempt=1
+      { [ "$_attempt" -lt "$_attempt_limit" ] || [ "$_attempt_limit" -eq "$PKG_RETRIES" ]; } &&
+      failover_ubuntu_archive_mirror; then
+      _attempt_limit=$((PKG_RETRIES + 1))
+      _attempt=$((_attempt + 1))
       continue
     fi
-    if [ "$_attempt" -ge "$PKG_RETRIES" ]; then
+    if [ "$_attempt" -ge "$_attempt_limit" ]; then
       if [ "$_stall" = true ]; then
         echo "$PKG_STALL_MARKER" >&2
       fi
-      echo "package command failed after $_total_attempts attempts (exit $_rc): $*" >&2
+      echo "package command failed after $_attempt attempts (exit $_rc): $*" >&2
       return "$_rc"
     fi
-    _delay=$((_attempt * 5))
-    echo "package command failed (attempt $_attempt/$PKG_RETRIES, exit $_rc); retrying in ${_delay}s..." >&2
+    # The extra mirror attempt does not increase the existing retry backoff.
+    _retry_number=$((_attempt + PKG_RETRIES - _attempt_limit))
+    _delay=$((_retry_number * 5))
+    echo "package command failed (attempt $_retry_number/$PKG_RETRIES, exit $_rc); retrying in ${_delay}s..." >&2
     sleep "$_delay"
     if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
     # A bounded-timeout kill can interrupt dpkg mid-unpack. Without recovery
