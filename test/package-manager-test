@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# The package-manager library calls the successive bounded test doubles.
+# shellcheck disable=SC2329
 set -euo pipefail
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -21,65 +23,44 @@ cat >"$APT_MIRROR_LIST" <<'EOF'
 http://azure.archive.ubuntu.com/ubuntu
 https://archive.ubuntu.com/ubuntu
 EOF
-configure_ubuntu_archive_mirror
+failover_ubuntu_archive_mirror
 [[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
 
 printf '%s\n' 'https://deb.debian.org/debian' >"$APT_MIRROR_LIST"
-configure_ubuntu_archive_mirror
+if failover_ubuntu_archive_mirror; then
+  echo 'package-manager-test: failover fired on a Debian mirror' >&2
+  exit 1
+fi
 [[ $(<"$APT_MIRROR_LIST") == https://deb.debian.org/debian ]]
 
 # AWS-hosted runners ship an EC2 regional mirrorlist instead of Azure's.
-# The same stall applies: the mirror accepts connections but trickles, so
-# the install dies on the bounded timeout. It must be replaced the same way.
 printf '%s\n' 'http://us-east-2.ec2.archive.ubuntu.com/ubuntu' \
   >"$APT_MIRROR_LIST"
-configure_ubuntu_archive_mirror
+failover_ubuntu_archive_mirror
 [[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
 
 # The same class covers GCE regional mirrors and port-qualified entries:
-# the guard matches the cloud host, not the URL path.
+# the failover matches all runner mirror hosts.
 printf '%s\n' 'http://us-central1.gce.archive.ubuntu.com/ubuntu' \
   >"$APT_MIRROR_LIST"
-configure_ubuntu_archive_mirror
+failover_ubuntu_archive_mirror
 [[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
 printf '%s\n' 'http://us-east-2.ec2.archive.ubuntu.com:80/ubuntu' \
   >"$APT_MIRROR_LIST"
-configure_ubuntu_archive_mirror
+failover_ubuntu_archive_mirror
 [[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
 
-# A mirrorlist already pointing at the official archive stays intact. The
-# fixture carries a second entry so a guard firing on it (collapsing the
-# file to the single archive line) fails the assertion instead of passing
-# vacuously: rewriting an already-official file is a content no-op.
-cat >"$APT_MIRROR_LIST" <<'EOF'
-https://archive.ubuntu.com/ubuntu
-https://deb.debian.org/debian
-EOF
-configure_ubuntu_archive_mirror
-[[ $(<"$APT_MIRROR_LIST") == $'https://archive.ubuntu.com/ubuntu\nhttps://deb.debian.org/debian' ]]
-
-# Official country mirrors are not cloud mirrors: they stay intact.
-printf '%s\n' 'http://fr.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
-configure_ubuntu_archive_mirror
-[[ $(<"$APT_MIRROR_LIST") == http://fr.archive.ubuntu.com/ubuntu ]]
-
-# Failover switches only the official archive, to the US country mirror.
+# The official archive fails over to the US country mirror.
 printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
 failover_ubuntu_archive_mirror
 [[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
 
-# The country mirror is not a cloud mirror, so the guard leaves a
-# failed-over mirrorlist intact for the rest of the job.
-configure_ubuntu_archive_mirror
-[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
-
-# A cloud mirrorlist is the guard's job, not the failover's.
-printf '%s\n' 'http://azure.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+# Do not cycle back to a previously failed mirror.
 if failover_ubuntu_archive_mirror; then
-  echo 'package-manager-test: failover fired on a cloud mirror' >&2
+  echo 'package-manager-test: failover fired on the final mirror' >&2
   exit 1
 fi
-[[ $(<"$APT_MIRROR_LIST") == http://azure.archive.ubuntu.com/ubuntu ]]
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
 
 # A country mirror is left alone by the failover too.
 printf '%s\n' 'http://fr.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
@@ -111,8 +92,7 @@ if failover_ubuntu_archive_mirror; then
 fi
 [[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu-ports ]]
 
-# A symlinked mirrorlist is left alone, like the guard does: rewriting
-# through the link would modify its target.
+# A symlinked mirrorlist stays intact. Rewriting it would modify its target.
 printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$tmp/mirror-target"
 ln -s "$tmp/mirror-target" "$tmp/apt-mirrors-link"
 APT_MIRROR_LIST="$tmp/apt-mirrors-link"
@@ -123,9 +103,8 @@ fi
 [[ $(<"$tmp/mirror-target") == https://archive.ubuntu.com/ubuntu ]]
 APT_MIRROR_LIST="$tmp/apt-mirrors.txt"
 
-# The production mirrorlist is a single line (the guard collapses cloud
-# lists to one), so the failover rewrites it wholesale like the guard
-# does; a second entry does not survive.
+# Remove other entries after the archive stalls. Retaining them could send
+# packages back to the endpoint known to be stalled.
 cat >"$APT_MIRROR_LIST" <<'EOF'
 https://archive.ubuntu.com/ubuntu
 https://deb.debian.org/debian
@@ -282,16 +261,15 @@ https://archive.ubuntu.com/ubuntu
 EOF
 BOUNDED_STATUS=0
 retry_pkg sudo apt-get update
-[[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
+retry_pkg sudo apt-get install -y bash
+[[ $(<"$APT_MIRROR_LIST") == $'http://azure.archive.ubuntu.com/ubuntu\nhttps://archive.ubuntu.com/ubuntu' ]]
 
-# The retry path must rewrite the EC2 mirrorlist too: `apt-get update` is
-# the only call that runs the mirror guard, so an install that follows it
-# inherits the official archive.
+# A healthy runner mirror should remain in place for the install that follows.
 printf '%s\n' 'http://us-east-2.ec2.archive.ubuntu.com/ubuntu' \
   >"$APT_MIRROR_LIST"
 BOUNDED_STATUS=0
 retry_pkg sudo apt-get update
-[[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
+[[ $(<"$APT_MIRROR_LIST") == http://us-east-2.ec2.archive.ubuntu.com/ubuntu ]]
 
 # Sourced retry_pkg consumes this public library setting.
 # shellcheck disable=SC2034
@@ -391,6 +369,7 @@ fi
 # Failover tests run under the production default: the earlier tests in
 # this file set PKG_RETRIES=2, and failover timing is defined in bounded
 # attempts, so pin the retry count and the call counts.
+# shellcheck disable=SC2034 # Read by the sourced package manager.
 PKG_RETRIES=3
 
 # A stalled archive fails over on the FIRST stall-classified failure and
@@ -445,6 +424,27 @@ fi
 [[ $(grep -c '' "$tmp/bounded.calls") -eq 4 ]]
 [[ $(grep -c 'failing over to' "$tmp/failover-exhausted.err") -eq 1 ]]
 grep -Fxq "$PACKAGE_COMMAND_STALL_MARKER" "$tmp/failover-exhausted.err"
+
+# An outage can cross hosted runner regions. Exercise both mirror switches
+# without allowing more bounded commands than the archive-only retry budget.
+bounded() {
+  printf '%s\n' "$(<"$APT_MIRROR_LIST")" >>"$tmp/bounded.calls"
+  # shellcheck disable=SC2034
+  _pkg_deadline=deadline
+  return 124
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'http://azure.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if retry_pkg apt-get update >"$tmp/cloud-exhausted.out" 2>"$tmp/cloud-exhausted.err"; then
+  echo 'package-manager-test: exhausted cloud failover unexpectedly passed' >&2
+  exit 1
+else
+  status=$?
+fi
+[[ $status -eq 124 ]]
+[[ $(<"$tmp/bounded.calls") == $'http://azure.archive.ubuntu.com/ubuntu\nhttps://archive.ubuntu.com/ubuntu\nhttps://us.archive.ubuntu.com/ubuntu\nhttps://us.archive.ubuntu.com/ubuntu' ]]
+[[ $(grep -c 'failing over to' "$tmp/cloud-exhausted.err") -eq 2 ]]
+grep -Fxq "$PACKAGE_COMMAND_STALL_MARKER" "$tmp/cloud-exhausted.err"
 
 # An update exit 100 is stall-classified too: a mirror answering with a
 # 5xx page fails over the same way and succeeds on the fallback.
