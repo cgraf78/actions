@@ -300,8 +300,8 @@ than one worker are split into first-party composite actions:
 
 - `.github/workflows/mise-lock-refresh.yml` owns the caller-scheduled Mise
   lockfile refresh and its auto-merging update pull request.
-- `.github/workflows/dependabot-automerge.yml` enables protected squash
-  auto-merge for Dependabot pull requests without running their code.
+- `.github/workflows/dependabot-automerge.yml` squash-merges Dependabot pull
+  requests at the exact head that passed protected CI.
 - `.github/workflows/shell-ci.yml` owns shell CI event policy. This is the
   public workflow shell-tool repos call.
 - `.github/workflows/bash32-ci.yml` owns the opt-in macOS system Bash smoke
@@ -325,8 +325,8 @@ than one worker are split into first-party composite actions:
   `workflow_run` controller that retries infrastructure failures in `Tests`
   through `infra-retry`; it is not a reusable workflow.
 - `.github/workflows/dependabot-automerge-self.yml` is this repository's own
-  `pull_request_target` caller that enrolls its Dependabot pull requests through
-  the local `dependabot-automerge.yml`; it is not a reusable workflow.
+  `workflow_run` caller that delegates completed `Tests` runs to the local
+  `dependabot-automerge.yml`.
 - `.github/actions/platform-matrix/` owns the shared OS matrix. Shell CI uses it
   today; Rust CI uses it too; future C++ or other language-specific reusable
   workflows should consume the same action instead of copying platform JSON.

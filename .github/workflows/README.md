@@ -6,8 +6,8 @@ local organization.
 
 ## Public Workflows
 
-- `dependabot-automerge.yml` enrolls bot-authored dependency updates in
-  protected squash auto-merge without executing pull-request code.
+- `dependabot-automerge.yml` squash-merges Dependabot updates at the exact
+  head that passed protected CI.
 - `mise-lock-refresh.yml` regenerates one caller lockfile and maintains a
   protected, auto-merging update pull request.
 - `shell-ci.yml` runs shell project tests across the shared platform matrix
@@ -58,7 +58,7 @@ These run only in this repository and are not reusable workflows.
 
 - `dependabot-automerge-self.yml` is this repository's own caller for
   `dependabot-automerge.yml`. It mirrors `examples/dependabot-automerge.yml`
-  but uses the local workflow path, which `pull_request_target` loads from the
-  default branch, so this repository's Dependabot PRs land like a consumer's.
+  and uses the local workflow path. GitHub loads the caller and reusable
+  workflow from the default branch when `Tests` completes.
 - `retry-infrastructure.yml` is this repository's own `workflow_run` retry
   controller for `Tests`.

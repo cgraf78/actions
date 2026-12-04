@@ -59,22 +59,34 @@ maintainer synchronizes the lock and derived bytes.
 
 `dependabot-automerge.yml` gives callers one narrowly scoped path for landing
 Dependabot version and security updates after their normal protected CI passes.
-The caller owns a `pull_request_target` trigger and must filter the pull-request
-author to `dependabot[bot]`. The reusable workflow repeats that author check,
-requires a nondraft pull request, and runs no checkout or pull-request code.
+The caller on the default branch listens for `workflow_run` completion of
+`Tests`. The reusable workflow accepts successful Dependabot-initiated
+`pull_request` runs from the same repository's `.github/workflows/test.yml`.
+It uses GitHub's API to find the unique open, nondraft Dependabot pull request
+from that same branch and repository to the default branch at the tested SHA.
+It never checks out, downloads, or runs anything from the triggering run.
 
-The job uses only GitHub's structured pull-request number to request squash
-auto-merge. It never uses `--admin`, pushes a branch, approves a review, or
-bypasses repository rules. GitHub branch protection remains the authority that
-holds the PR until required checks pass. Callers must enable repository
-auto-merge and grant the reusable job `contents: write` plus
-`pull-requests: write`; keep every other workflow permission empty.
+The job requests a protected squash merge with the tested SHA as a server-side
+precondition. GitHub still enforces required checks, approvals, and branch
+freshness. If those requirements prevent a direct merge, the pull request stays
+open, and the workflow does not queue a merge for later. A new successful
+`Tests` run can try again. Require the ordinary test checks on the default
+branch and allow squash merges. Grant the reusable job `contents: write` and
+`pull-requests: read`.
+Repository auto-merge does not need to be enabled. GitHub suppresses a separate
+`push` workflow after a merge using `GITHUB_TOKEN`.
 
 The optional `linux-runner` input accepts a JSON runner label string or label
 array, for example `'["self-hosted","Linux","X64","shell-ci"]'`. Empty retains
-`ubuntu-24.04`. A custom runner must provide Bash and the `gh` CLI.
+`ubuntu-24.04`. A custom runner must provide Bash, `gh` with API pagination,
+and `jq`.
 
-An example caller is available at `examples/dependabot-automerge.yml`. Use
+An example caller is available at `examples/dependabot-automerge.yml`. When
+upgrading from the old `pull_request_target` caller, update the caller and
+advance the shared revision in the same change. The new trigger takes effect
+once the caller is on the default branch. If the old workflow was disabled
+to land the migration, re-enable it only after verifying the new caller on the
+default branch. Keep the ordinary required checks enabled throughout. Use
 `examples/dependabot.yml` for GitHub Actions updates, or
 `examples/dependabot-rust.yml` for a Rust repository that should also receive
 Cargo updates. Both examples exclude `cgraf78/actions` because its lock,

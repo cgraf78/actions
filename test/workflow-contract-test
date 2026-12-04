@@ -101,6 +101,118 @@ for job in sorted(expected):
 PY
 }
 
+check_dependabot_merge() {
+  local merge
+  merge=$(yq -r '.jobs.enable.steps[0].run' "$root/.github/workflows/dependabot-automerge.yml")
+  python3 - "$merge" <<'PY'
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+head = "a" * 40
+branch = "dependabot/cargo/widget-2"
+pull = {
+    "number": 21,
+    "state": "open",
+    "draft": False,
+    "user": {"login": "dependabot[bot]", "id": 49699333},
+    "base": {"ref": "main", "repo": {"id": 123}},
+    "head": {"ref": branch, "sha": head, "repo": {"id": 123}},
+}
+command = ["bash", "--noprofile", "--norc", "-c", sys.argv[1]]
+lookup = [
+    "api", "--method", "GET", "--paginate", "--slurp", "repos/owner/project/pulls",
+    "-f", "state=open", "-f", f"head=owner:{branch}", "-f", "base=main",
+]
+mutation = [
+    "api", "--method", "PUT", "repos/owner/project/pulls/21/merge",
+    "-f", f"sha={head}", "-f", "merge_method=squash",
+]
+
+with tempfile.TemporaryDirectory() as scratch:
+    tmp = Path(scratch)
+    gh = tmp / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        """import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["API_CALLS"]).open("a") as log:
+    print(json.dumps(args), file=log)
+if args[1:3] == ["--method", "GET"]:
+    print(os.environ["PULLS_RESPONSE"])
+    sys.exit(int(os.environ["LOOKUP_STATUS"]))
+if args[1:3] == ["--method", "PUT"]:
+    print(os.environ["MERGE_RESPONSE"])
+    sys.exit(int(os.environ["MERGE_STATUS"]))
+sys.exit(1)
+"""
+    )
+    gh.chmod(0o755)
+
+    def check(
+        name: str, candidates: list[dict], expected: list[list[str]], *,
+        ok: bool = True, head_sha: str = head, lookup_status: int = 0,
+        merge_status: int = 0, merged: bool = True,
+    ) -> None:
+        """Run the real workflow step against controlled GitHub API responses."""
+        calls = tmp / "calls"
+        calls.unlink(missing_ok=True)
+        result = subprocess.run(
+            command,
+            env={
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "GITHUB_REPOSITORY": "owner/project",
+                "GITHUB_REPOSITORY_OWNER": "owner",
+                "REPOSITORY_ID": "123",
+                "DEFAULT_BRANCH": "main",
+                "HEAD_BRANCH": branch,
+                "HEAD_SHA": head_sha,
+                "API_CALLS": str(calls),
+                "PULLS_RESPONSE": json.dumps([candidates]),
+                "LOOKUP_STATUS": str(lookup_status),
+                "MERGE_STATUS": str(merge_status),
+                "MERGE_RESPONSE": json.dumps({"merged": merged}),
+            }, capture_output=True, text=True,
+        )
+        lines = calls.read_text().splitlines() if calls.exists() else []
+        actual = [json.loads(line) for line in lines]
+        if (result.returncode == 0) != ok or actual != expected:
+            sys.exit(f"{name}: exit={result.returncode}, calls={actual}\n{result.stderr}")
+
+    check("eligible PR uses a head-conditional squash merge", [pull], [lookup, mutation])
+    check("no open PR", [], [lookup])
+    check("ambiguous PR match", [pull, {**pull, "number": 22}], [lookup])
+    for key_path, value in [
+        (("state",), "closed"),
+        (("draft",), True),
+        (("user", "id"), 321),
+        (("user", "login"), "contributor"),
+        (("base", "ref"), "release"),
+        (("base", "repo", "id"), 321),
+        (("head", "ref"), "other"),
+        (("head", "repo", "id"), 321),
+        (("head", "sha"), "b" * 40),
+    ]:
+        candidate = deepcopy(pull)
+        container = candidate
+        for key in key_path[:-1]:
+            container = container[key]
+        container[key_path[-1]] = value
+        check(f"unmatched {'.'.join(key_path)}", [candidate], [lookup])
+    check("malformed event SHA", [pull], [], ok=False, head_sha="not-a-commit")
+    check("invalid PR number", [{**pull, "number": "other"}], [lookup], ok=False)
+    check("lookup failure", [pull], [lookup], ok=False, lookup_status=1)
+    check("server rejects merge", [pull], [lookup, mutation], ok=False, merge_status=1)
+    check("server responds without merging", [pull], [lookup, mutation], ok=False, merged=False)
+PY
+}
+
 check_mise_refresh_scope() {
   local refresh
   refresh=$(yq -r '.jobs.resolve.steps[] | select(.name == "Refresh and validate lockfile").run' \
@@ -717,27 +829,35 @@ contracts() {
 
   check '(.on | has("workflow_call"))' dependabot-automerge.yml
   check '(.permissions | length) == 0' dependabot-automerge.yml
-  check '.jobs.enable.if | contains("github.event_name == '\''pull_request_target'\''")' dependabot-automerge.yml
-  check '.jobs.enable.if | contains("github.event.pull_request.user.login == '\''dependabot[bot]'\''")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event_name == '\''workflow_run'\''")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.action == '\''completed'\''")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.workflow_run.event == '\''pull_request'\''")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.workflow_run.name == '\''Tests'\''")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.workflow_run.path == '\''.github/workflows/test.yml'\''")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.workflow_run.conclusion == '\''success'\''")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.workflow_run.actor.login == '\''dependabot[bot]'\''")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.workflow_run.actor.id == 49699333")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.workflow_run.repository.id == github.event.repository.id")' dependabot-automerge.yml
+  check '.jobs.enable.if | contains("github.event.workflow_run.head_repository.id == github.event.repository.id")' dependabot-automerge.yml
   check '.jobs.enable.permissions.contents == "write"' dependabot-automerge.yml
-  check '.jobs.enable.permissions."pull-requests" == "write"' dependabot-automerge.yml
+  check '.jobs.enable.permissions."pull-requests" == "read"' dependabot-automerge.yml
   check '(.jobs.enable.permissions | length) == 2' dependabot-automerge.yml
   check '.jobs.enable."timeout-minutes" == 5' dependabot-automerge.yml
-  check '[.jobs.enable.steps[] | select(.uses != null)] | length == 0' dependabot-automerge.yml
-  check '.jobs.enable.steps[] | select(.name == "Enable squash auto-merge").run | contains("gh pr merge \"$PR_NUMBER\" --repo \"$GITHUB_REPOSITORY\" --auto --squash")' dependabot-automerge.yml
-  check '.jobs.enable.steps[] | select(.name == "Enable squash auto-merge").run | contains("--admin") | not' dependabot-automerge.yml
+  check '(.jobs.enable.steps | length) == 1 and .jobs.enable.steps[0].uses == null' dependabot-automerge.yml
+  check '.jobs.enable.steps[0].env.HEAD_SHA == "${{ github.event.workflow_run.head_sha }}"' dependabot-automerge.yml
+  check '.jobs.enable.steps[0].run | contains("--admin") | not' dependabot-automerge.yml
 
-  # The self-caller must stay a thin, default-branch-only enrollment shim: one
-  # Dependabot-gated job delegating to the local reusable workflow with no
-  # checkout, secrets, or extra permissions.
-  check '(.on | keys | join(",")) == "pull_request_target"' dependabot-automerge-self.yml
+  # The self-caller delegates only Tests completion events. The reusable
+  # workflow owns the Dependabot and exact-head checks.
+  check '(.on | keys | join(",")) == "workflow_run"' dependabot-automerge-self.yml
+  check '(.on.workflow_run.workflows | join(",")) == "Tests"' dependabot-automerge-self.yml
+  check '(.on.workflow_run.types | join(",")) == "completed"' dependabot-automerge-self.yml
   # yq reports a missing key's length as 0; require the explicit empty map.
   check '(.permissions | tag) == "!!map" and (.permissions | length) == 0' dependabot-automerge-self.yml
   check '(.jobs | keys | join(",")) == "enable"' dependabot-automerge-self.yml
-  check '.jobs.enable.if == "github.event.pull_request.user.login == '\''dependabot[bot]'\''"' dependabot-automerge-self.yml
   check '.jobs.enable.uses == "./.github/workflows/dependabot-automerge.yml"' dependabot-automerge-self.yml
   check '.jobs.enable.permissions.contents == "write"' dependabot-automerge-self.yml
-  check '.jobs.enable.permissions."pull-requests" == "write"' dependabot-automerge-self.yml
+  check '.jobs.enable.permissions."pull-requests" == "read"' dependabot-automerge-self.yml
   check '(.jobs.enable.permissions | length) == 2' dependabot-automerge-self.yml
   check '.jobs.enable.secrets == null' dependabot-automerge-self.yml
   # Apart from the workflow ref, the self-caller is the published consumer
@@ -1362,6 +1482,7 @@ contracts
 check_termux_cores
 check_android_sdk_packages
 check_no_literal_infra_markers
+check_dependabot_merge
 check_mise_refresh_scope
 check_checkrun_mise_retry
 check_platform_matrices
