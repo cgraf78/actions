@@ -58,10 +58,11 @@ yq -e '
 
 yq -e '
   (.permissions | length) == 0 and
-  (.on.pull_request_target.types | join(",")) == "opened,reopened,synchronize,ready_for_review" and
-  .jobs.enable.if == "github.event.pull_request.user.login == '\''dependabot[bot]'\''" and
+  (.on | keys | join(",")) == "workflow_run" and
+  (.on.workflow_run.workflows | join(",")) == "Tests" and
+  (.on.workflow_run.types | join(",")) == "completed" and
   .jobs.enable.permissions.contents == "write" and
-  .jobs.enable.permissions."pull-requests" == "write" and
+  .jobs.enable.permissions."pull-requests" == "read" and
   .jobs.enable.uses == "cgraf78/actions/.github/workflows/dependabot-automerge.yml@FULL_COMMIT_SHA"
 ' "$examples/dependabot-automerge.yml" >/dev/null
 
