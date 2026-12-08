@@ -463,7 +463,7 @@ target_dir="$tmp/package-target"
 
 rc=0
 archive=$(
-  cd "$fx" && env PATH="$tmp/package-bin:$PATH" CARGO_TARGET_DIR="$target_dir" \
+  cd "$fx" && env CDPATH=. PATH="$tmp/package-bin:$PATH" CARGO_TARGET_DIR="$target_dir" \
     TOOL_BUILD_COMMIT=abcdef123456 TOOL_BUILD_VERSION=20990208-091011-abcdef12 \
     scripts/package-release.sh x86_64-unknown-linux-musl linux-x86_64-musl
 ) || rc=$?
@@ -472,6 +472,18 @@ _assert_eq "package: prints the archive path" \
   "dist/tool-20990208-091011-abcdef12-linux-x86_64-musl.tar.gz" "$archive"
 _assert_file "package: writes the archive" "$fx/$archive"
 _assert_file "package: writes the checksum" "$fx/$archive.sha256"
+checksum_lines=$(wc -l <"$fx/$archive.sha256")
+_assert_eq "package: CDPATH does not add a line to the checksum sidecar" 1 "$((checksum_lines))"
+checksum_status=0
+(
+  cd "$fx/dist" || exit 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum --strict -c "${archive##*/}.sha256"
+  else
+    shasum -a 256 -c "${archive##*/}.sha256"
+  fi
+) >/dev/null 2>&1 || checksum_status=$?
+_assert_exit "package: generated sidecar verifies the packaged archive" 0 "$checksum_status"
 _assert_file "package: writes the version breadcrumb" "$fx/dist/.tool-release-version"
 
 # CARGO_TARGET_DIR support existed in only one of the three repos before this
