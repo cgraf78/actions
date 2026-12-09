@@ -69,8 +69,79 @@ jobs:
           fi
           [[ $pr_number =~ ^[1-9][0-9]*$ ]] || exit 2
 
+          # Workflow commands read the whole line, so GitHub's text in an
+          # annotation must not be able to end it or start a second command.
+          annotate() {
+            local level=$1 text=$2
+            text=${text//'%'/'%25'}
+            text=${text//$'\r'/'%0D'}
+            text=${text//$'\n'/'%0A'}
+            printf '::%s::%s\n' "$level" "$text"
+          }
+
           # GitHub checks the expected head at merge time and applies branch
           # protection. A push during the API lookup cannot merge an untested head.
-          gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$pr_number/merge" \
-            -f "sha=$HEAD_SHA" -f merge_method=squash |
-            jq -e '.merged == true' >/dev/null
+          # -i prints the HTTP status line even when gh exits nonzero, so the
+          # outcome comes from the status code, never from message text.
+          # gh's stderr repeats GitHub's message unescaped, so it is kept out
+          # of the log and appears only, encoded, in failure annotations.
+          gh_errors=$(mktemp)
+          trap 'rm -f "$gh_errors"' EXIT
+          gh_status=0
+          response=$(NO_COLOR=1 CLICOLOR_FORCE=0 gh api -i --method PUT "repos/$GITHUB_REPOSITORY/pulls/$pr_number/merge" \
+            -f "sha=$HEAD_SHA" -f merge_method=squash 2>"$gh_errors") || gh_status=$?
+          # Only the first line can carry the status, so the body cannot fake one.
+          status_line=${response%%$'\n'*}
+          status_line=${status_line%$'\r'}
+          if [[ ! $status_line =~ ^HTTP/[0-9.]+\ ([0-9]{3})(\ |$) ]]; then
+            # Transport failures and gh errors produce no response at all.
+            annotate error "Merge request for #$pr_number returned no HTTP status (gh exit $gh_status): $(<"$gh_errors")"
+            exit 1
+          fi
+          http_status=${BASH_REMATCH[1]}
+          # Headers end at the first empty line; GitHub ends header lines in
+          # CRLF. Plain Bash keeps custom runners to the documented tools.
+          body=''
+          in_body=''
+          # A here-string always ends in a newline; the -n test only guards a
+          # final unterminated line if the input source ever changes.
+          while IFS= read -r line || [[ -n $line ]]; do
+            if [[ -n $in_body ]]; then
+              body+=$line$'\n'
+            elif [[ -z ${line%$'\r'} ]]; then
+              in_body=1
+            fi
+          done <<<"$response"
+          # The message is display text only; a non-JSON body leaves it empty.
+          message=$(jq -r '.message // empty | tostring' <<<"$body" 2>/dev/null) || message=
+          # GitHub's messages are sentences; the annotations add their own.
+          message=${message%.}
+
+          # 405 and 409 are GitHub's documented refusals: the PR stays open
+          # and the run succeeds. Every other status is a real failure. A 405
+          # is a warning because it can also be permanent, such as a disabled
+          # squash merge method.
+          case $http_status in
+            200)
+              if ! jq -e '.merged == true' <<<"$body" >/dev/null 2>&1; then
+                annotate error "Merge request for #$pr_number returned HTTP 200 without merging"
+                exit 1
+              fi
+              ;;
+            405)
+              # Branch protection refused the merge: the branch is behind, a
+              # requirement is unmet, or the base moved. Dependabot rebases on
+              # its own only on conflicts, and ignores commands from workflow
+              # tokens, so a behind PR needs a maintainer's comment.
+              annotate warning "Dependabot PR #$pr_number was not merged at $HEAD_SHA: ${message:-merge not allowed}. If the branch is behind the default branch, comment \`@dependabot rebase\` on the PR; its rebased head gets a new Tests run."
+              ;;
+            409)
+              annotate notice "Dependabot PR #$pr_number was not merged: its head moved after $HEAD_SHA was tested. The newer push gets its own Tests run.${message:+ GitHub: $message}"
+              ;;
+            *)
+              # gh adds hints such as a missing token permission on a 403.
+              gh_text=$(<"$gh_errors")
+              annotate error "Merge request for #$pr_number failed with HTTP $http_status: ${message:-no message}${gh_text:+ [$gh_text]}"
+              exit 1
+              ;;
+          esac

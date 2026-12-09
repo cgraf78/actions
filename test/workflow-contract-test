@@ -109,6 +109,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -130,7 +131,7 @@ lookup = [
     "-f", "state=open", "-f", f"head=owner:{branch}", "-f", "base=main",
 ]
 mutation = [
-    "api", "--method", "PUT", "repos/owner/project/pulls/21/merge",
+    "api", "-i", "--method", "PUT", "repos/owner/project/pulls/21/merge",
     "-f", f"sha={head}", "-f", "merge_method=squash",
 ]
 
@@ -147,20 +148,58 @@ with Path(os.environ["API_CALLS"]).open("a") as log:
 if args[1:3] == ["--method", "GET"]:
     print(os.environ["PULLS_RESPONSE"])
     sys.exit(int(os.environ["LOOKUP_STATUS"]))
-if args[1:3] == ["--method", "PUT"]:
-    print(os.environ["MERGE_RESPONSE"])
-    sys.exit(int(os.environ["MERGE_STATUS"]))
+if args[1:4] == ["-i", "--method", "PUT"]:
+    sys.stdout.write(os.environ["MERGE_OUTPUT"])
+    sys.stderr.write(os.environ["MERGE_STDERR"])
+    sys.exit(int(os.environ["MERGE_EXIT"]))
 sys.exit(1)
 """
     )
     gh.chmod(0o755)
 
+    def http(status: int, body: object, version: str = "2.0") -> str:
+        """Render `gh api -i` output: LF status line, CRLF headers, then the body."""
+        text = body if isinstance(body, str) else json.dumps(body)
+        return (
+            f"HTTP/{version} {status} Reason\n"
+            "Content-Type: application/json; charset=utf-8\r\n"
+            "X-Github-Media-Type: github.v3; format=json\r\n"
+            f"\r\n{text}"
+        )
+
     def check(
         name: str, candidates: list[dict], expected: list[list[str]], *,
         ok: bool = True, head_sha: str = head, lookup_status: int = 0,
-        merge_status: int = 0, merged: bool = True,
+        merge_output: str | None = None, merge_exit: int | None = None,
+        annotation: str | None = None, contains: str | None = None,
+        excludes: str | None = None,
     ) -> None:
-        """Run the real workflow step against controlled GitHub API responses."""
+        """Run the real workflow step against controlled GitHub API responses.
+
+        By default the merge succeeds. gh exits 1 for HTTP errors, as the real
+        CLI does, unless merge_exit overrides it, and repeats the message on
+        stderr as `gh: <message> (HTTP NNN)`; with no response it prints a
+        hostile transport error. Neither may reach the log as a command.
+        annotation names the only workflow command the step may print;
+        contains must appear in it and excludes must not.
+        """
+        if merge_output is None:
+            merge_output = http(200, {"merged": True})
+        match = re.match(r"HTTP/\S+ (\d{3})", merge_output)
+        failed = not match or int(match[1]) >= 400
+        if merge_exit is None:
+            merge_exit = 1 if failed else 0
+        if not match:
+            merge_stderr = "gh: dial tcp: i/o timeout\n::error::from-stderr\n"
+        elif failed:
+            raw_body = merge_output.split("\n\r\n", 1)[-1]
+            try:
+                gh_message = json.loads(raw_body).get("message", "")
+            except (ValueError, AttributeError):
+                gh_message = ""
+            merge_stderr = f"gh: {gh_message} (HTTP {match[1]})\n"
+        else:
+            merge_stderr = ""
         calls = tmp / "calls"
         calls.unlink(missing_ok=True)
         result = subprocess.run(
@@ -176,14 +215,26 @@ sys.exit(1)
                 "API_CALLS": str(calls),
                 "PULLS_RESPONSE": json.dumps([candidates]),
                 "LOOKUP_STATUS": str(lookup_status),
-                "MERGE_STATUS": str(merge_status),
-                "MERGE_RESPONSE": json.dumps({"merged": merged}),
+                "MERGE_OUTPUT": merge_output,
+                "MERGE_EXIT": str(merge_exit),
+                "MERGE_STDERR": merge_stderr,
             }, capture_output=True, text=True,
         )
         lines = calls.read_text().splitlines() if calls.exists() else []
         actual = [json.loads(line) for line in lines]
-        if (result.returncode == 0) != ok or actual != expected:
-            sys.exit(f"{name}: exit={result.returncode}, calls={actual}\n{result.stderr}")
+        commands = [line for line in result.stdout.splitlines() if line.startswith("::")]
+        wanted = [] if annotation is None else [annotation]
+        kinds = [line.split("::", 2)[1] for line in commands]
+        leaked = [line for line in result.stderr.splitlines() if line.startswith("::")]
+        if (
+            (result.returncode == 0) != ok or actual != expected or kinds != wanted or leaked
+            or (contains is not None and contains not in "".join(commands))
+            or (excludes is not None and excludes in "".join(commands))
+        ):
+            sys.exit(
+                f"{name}: exit={result.returncode}, calls={actual}, commands={commands}\n"
+                f"{result.stderr}"
+            )
 
     check("eligible PR uses a head-conditional squash merge", [pull], [lookup, mutation])
     check("no open PR", [], [lookup])
@@ -208,8 +259,112 @@ sys.exit(1)
     check("malformed event SHA", [pull], [], ok=False, head_sha="not-a-commit")
     check("invalid PR number", [{**pull, "number": "other"}], [lookup], ok=False)
     check("lookup failure", [pull], [lookup], ok=False, lookup_status=1)
-    check("server rejects merge", [pull], [lookup, mutation], ok=False, merge_status=1)
-    check("server responds without merging", [pull], [lookup, mutation], ok=False, merged=False)
+    check(
+        "server responds without merging", [pull], [lookup, mutation], ok=False,
+        merge_output=http(200, {"merged": False}), annotation="error",
+    )
+    check(
+        "non-JSON success body", [pull], [lookup, mutation], ok=False,
+        merge_output=http(200, "<html>"), annotation="error",
+    )
+    # Branch protection refusals leave the PR open without failing the run.
+    # GitHub's sentence ends in a period; the annotation must not double it.
+    behind = {"message": "Head branch is not up to date with the base branch."}
+    check(
+        "refused merge is a warning", [pull], [lookup, mutation],
+        merge_output=http(405, behind), annotation="warning", excludes="(HTTP 405)",
+        contains=f"#21 was not merged at {head}: {behind['message'][:-1]}. If",
+    )
+    check(
+        "refused merge suggests a Dependabot rebase", [pull], [lookup, mutation],
+        merge_output=http(405, behind), annotation="warning",
+        contains="comment `@dependabot rebase` on the PR",
+    )
+    check(
+        "refusal without a message", [pull], [lookup, mutation],
+        merge_output=http(405, "not json"), annotation="warning",
+        contains="merge not allowed",
+    )
+    check(
+        "head moved after the test", [pull], [lookup, mutation],
+        merge_output=http(409, {"message": "Head branch was modified."}),
+        annotation="notice", contains="Tests run. GitHub: Head branch was modified",
+        excludes="(HTTP 409)",
+    )
+    check(
+        "GitHub text cannot inject workflow commands", [pull], [lookup, mutation],
+        merge_output=http(405, {"message": "100% blocked\r\n::error::forged"}),
+        annotation="warning", contains="100%25 blocked%0D%0A::error::forged",
+    )
+    check(
+        "multi-line ruleset message stays one annotation", [pull], [lookup, mutation],
+        merge_output=http(405, {"message": "Rules violated:\n\n- 5% of ::checks::\n"}),
+        annotation="warning", contains="Rules violated:%0A%0A- 5%25 of ::checks::",
+    )
+    check(
+        "HTTP/1.1 refusal", [pull], [lookup, mutation],
+        merge_output=http(405, behind, version="1.1"), annotation="warning",
+    )
+    check(
+        "HTTP/1.1 merge", [pull], [lookup, mutation],
+        merge_output=http(200, {"merged": True}, version="1.1"),
+    )
+    check(
+        "status line without a reason phrase", [pull], [lookup, mutation],
+        merge_output="HTTP/2.0 405\nContent-Type: application/json\r\n\r\n" + json.dumps(behind),
+        annotation="warning", contains="not up to date",
+    )
+    # Header blocks end at the first empty line, whether CRLF or LF-only.
+    check(
+        "LF-only headers before a refusal", [pull], [lookup, mutation],
+        merge_output='HTTP/2.0 405 Reason\nContent-Type: application/json\n\n'
+        + json.dumps(behind), annotation="warning", contains="not up to date",
+    )
+    check(
+        "LF-only headers before a merge", [pull], [lookup, mutation],
+        merge_output='HTTP/2.0 200 OK\nContent-Type: application/json\n\n{"merged": true}',
+    )
+    check(
+        "status line directly followed by the body", [pull], [lookup, mutation],
+        merge_output='HTTP/2.0 200 OK\n\r\n{"merged": true}',
+    )
+    # Only the first line carries the status; a body line cannot fake one.
+    check(
+        "refusal body cannot fake a success", [pull], [lookup, mutation],
+        merge_output=http(405, 'HTTP/2.0 200 OK\r\n\r\n{"merged": true}'),
+        annotation="warning", contains="merge not allowed",
+    )
+    check(
+        "error body cannot fake a success", [pull], [lookup, mutation], ok=False,
+        merge_output=http(500, 'HTTP/2.0 200 OK\n\n{"merged": true}'), annotation="error",
+    )
+    for status in (401, 403, 404, 422, 429, 500, 502):
+        check(
+            f"HTTP {status} fails the run", [pull], [lookup, mutation], ok=False,
+            merge_output=http(status, {"message": "nope"}), annotation="error",
+            contains=f"HTTP {status}: nope [gh: nope (HTTP {status})]",
+        )
+    check(
+        "other success status fails the run", [pull], [lookup, mutation], ok=False,
+        merge_output=http(201, {"merged": True}), annotation="error",
+    )
+    check(
+        "redirect status fails the run", [pull], [lookup, mutation], ok=False,
+        merge_output=http(302, {}), merge_exit=0, annotation="error",
+    )
+    check(
+        "transport failure has no status line", [pull], [lookup, mutation], ok=False,
+        merge_output="", annotation="error",
+        contains="no HTTP status (gh exit 1): gh: dial tcp: i/o timeout%0A::error::from-stderr",
+    )
+    check(
+        "malformed status line", [pull], [lookup, mutation], ok=False,
+        merge_output="HTTP/2.0 4050 Odd\n\r\n{}", annotation="error",
+    )
+    check(
+        "status line must come first", [pull], [lookup, mutation], ok=False,
+        merge_output='{"merged": true}\nHTTP/2.0 200 OK\n', merge_exit=0, annotation="error",
+    )
 PY
 }
 
@@ -445,10 +600,10 @@ check_platform_matrices() {
     jq -e --arg image "$expected_centos_image" \
       '[.include[] | select(.name == "CentOS Stream" and .container == $image)] | length == 1' \
       <<<"$matrix" >/dev/null || {
-      printf 'workflow contract failed: %s matrix lacks the CentOS Stream 9 image\n' \
-        "$matrix_set" >&2
-      return 1
-    }
+        printf 'workflow contract failed: %s matrix lacks the CentOS Stream 9 image\n' \
+          "$matrix_set" >&2
+        return 1
+      }
   done
 }
 
@@ -716,17 +871,17 @@ termux_job_window=$((50 * 60))
 termux_caller_window=1200
 termux_emulator_boot_window=600
 termux_adb_kill_window=5
-termux_adb_window=$((\
-  120 + termux_adb_kill_window + \
-  30 + termux_adb_kill_window + \
-  30 * (3 + termux_adb_kill_window + 1) + \
-  30 + termux_adb_kill_window + \
-  120 + termux_adb_kill_window + \
-  2 * (30 + termux_adb_kill_window) + \
-  120 + termux_adb_kill_window + \
-  30 + termux_adb_kill_window + \
+termux_adb_window=$((
+  120 + termux_adb_kill_window +
+  30 + termux_adb_kill_window +
+  30 * (3 + termux_adb_kill_window + 1) +
+  30 + termux_adb_kill_window +
+  120 + termux_adb_kill_window +
+  2 * (30 + termux_adb_kill_window) +
+  120 + termux_adb_kill_window +
+  30 + termux_adb_kill_window +
   termux_caller_window + termux_adb_kill_window))
-termux_overhead=$((termux_job_window - termux_emulator_boot_window - \
+termux_overhead=$((termux_job_window - termux_emulator_boot_window -
   termux_adb_window))
 if [[ "$termux_overhead" -lt 300 ]]; then
   printf 'workflow contract failed: Termux inner windows leave only %ss overhead\n' \
@@ -740,7 +895,7 @@ fi
 rust_quality_job_window=$((180 * 60))
 rust_quality_setup_window=$(((10 + 15 + 5 + 10 + 15 + 10) * 60))
 rust_quality_check_window=$(((10 + 15 + 20 + 20 + 10 + 15) * 60))
-rust_quality_overhead=$((rust_quality_job_window - rust_quality_setup_window - \
+rust_quality_overhead=$((rust_quality_job_window - rust_quality_setup_window -
   rust_quality_check_window))
 [[ "$rust_quality_overhead" -ge $((15 * 60)) ]] || {
   echo 'workflow contract failed: Rust quality inner bounds leave under 15m overhead' >&2
@@ -750,7 +905,7 @@ rust_quality_overhead=$((rust_quality_job_window - rust_quality_setup_window - \
 rustsec_job_window=$((60 * 60))
 rustsec_setup_window=$(((10 + 5 + 20 + 2 + 5) * 60))
 rustsec_audit_window=$((10 * 60))
-rustsec_overhead=$((rustsec_job_window - rustsec_setup_window - \
+rustsec_overhead=$((rustsec_job_window - rustsec_setup_window -
   rustsec_audit_window))
 [[ "$rustsec_overhead" -ge $((5 * 60)) ]] || {
   echo 'workflow contract failed: RustSec inner bounds leave under 5m overhead' >&2
@@ -777,7 +932,7 @@ bash32_overhead=$((bash32_job_window - bash32_setup_window - bash32_caller_windo
 shell_platform_job_window=$((60 * 60))
 shell_platform_prereq_window=$((20 * 60))
 shell_platform_bootstrap_window=$((25 * 60))
-shell_platform_test_window=$((shell_platform_job_window - \
+shell_platform_test_window=$((shell_platform_job_window -
   shell_platform_prereq_window - shell_platform_bootstrap_window))
 [[ "$shell_platform_test_window" -ge $((15 * 60)) ]] || {
   echo 'workflow contract failed: shell platform setup leaves under 15m for checkout and tests' >&2
@@ -846,6 +1001,10 @@ contracts() {
   check '(.jobs.enable.steps | length) == 1 and .jobs.enable.steps[0].uses == null' dependabot-automerge.yml
   check '.jobs.enable.steps[0].env.HEAD_SHA == "${{ github.event.workflow_run.head_sha }}"' dependabot-automerge.yml
   check '.jobs.enable.steps[0].run | contains("--admin") | not' dependabot-automerge.yml
+  # The merge outcome comes from the HTTP status line, not gh's message text,
+  # and gh's unescaped stderr and color codes stay out of the log.
+  check '.jobs.enable.steps[0].run | contains("response=$(NO_COLOR=1 CLICOLOR_FORCE=0 gh api -i --method PUT ")' dependabot-automerge.yml
+  check '.jobs.enable.steps[0].run | contains("-f merge_method=squash 2>\"$gh_errors\") || gh_status=$?")' dependabot-automerge.yml
 
   # The self-caller delegates only Tests completion events. The reusable
   # workflow owns the Dependabot and exact-head checks.
@@ -1360,9 +1519,9 @@ contracts() {
     .runs.steps[0].env.ACTION_REF == "${{ github.action_ref }}" and
     .runs.steps[0].run == "$GITHUB_ACTION_PATH/verify.sh"' \
     "$root/.github/actions/verify-consumer-sync/action.yml" >/dev/null || {
-    echo 'workflow contract failed: verify-consumer-sync must stay zero-input and self-identifying' >&2
-    return 1
-  }
+      echo 'workflow contract failed: verify-consumer-sync must stay zero-input and self-identifying' >&2
+      return 1
+    }
 
   for workflow in _shell-platforms.yml _rust-platforms.yml _termux-ci.yml; do
     check '.jobs.required == null' "$workflow"
@@ -1377,9 +1536,9 @@ contracts() {
      ([.ignore[] | select(."dependency-name" == "cgraf78/actions")] | length == 1)] |
     all' \
     "$root/.github/dependabot.yml" >/dev/null || {
-    echo 'workflow contract failed: Dependabot must update Actions but ignore self-references' >&2
-    return 1
-  }
+      echo 'workflow contract failed: Dependabot must update Actions but ignore self-references' >&2
+      return 1
+    }
 }
 
 # actions/checkout runs `git init` and then switches to the requested ref, so

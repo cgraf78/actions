@@ -70,16 +70,35 @@ The job requests a protected squash merge with the tested SHA as a server-side
 precondition. GitHub still enforces required checks, approvals, and branch
 freshness. If those requirements prevent a direct merge, the pull request stays
 open, and the workflow does not queue a merge for later. A new successful
-`Tests` run can try again. Require the ordinary test checks on the default
-branch and allow squash merges. Grant the reusable job `contents: write` and
-`pull-requests: read`.
+`Tests` run can try again.
+
+The job reads the merge API's HTTP status, not its message text. A refusal
+does not fail the run. GitHub uses 405 when the branch is behind, a
+requirement is unmet, or the base moved. The job records that as a warning
+with GitHub's message, because a 405 can also be permanent, for example when
+squash merges are disabled. GitHub uses 409 when the head moved after the
+tested SHA. The job records that as a notice, because the newer push gets its
+own `Tests` run. Any other status, or no response, fails the run. That covers
+authentication or permission errors, validation errors, rate limits, and
+server errors.
+
+With "Require branches to be up to date before merging", merging one
+Dependabot update leaves the others behind. They stay open until their branch
+moves. Dependabot rebases on its own only when a pull request conflicts with
+its target. It refuses `@dependabot rebase` from `GITHUB_TOKEN` and from GitHub
+Apps, so this workflow cannot ask for one. A maintainer with push access can
+comment `@dependabot rebase` on a behind pull request. Dependabot's rebased
+head then runs `Tests`, and the workflow merges it if it passes.
+
+Require the ordinary test checks on the default branch and allow squash
+merges. Grant the reusable job `contents: write` and `pull-requests: read`.
 Repository auto-merge does not need to be enabled. GitHub suppresses a separate
 `push` workflow after a merge using `GITHUB_TOKEN`.
 
 The optional `linux-runner` input accepts a JSON runner label string or label
 array, for example `'["self-hosted","Linux","X64","shell-ci"]'`. Empty retains
 `ubuntu-24.04`. A custom runner must provide Bash, `gh` with API pagination,
-and `jq`.
+`jq`, and `mktemp`.
 
 An example caller is available at `examples/dependabot-automerge.yml`. When
 upgrading from the old `pull_request_target` caller, update the caller and
