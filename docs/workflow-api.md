@@ -70,9 +70,27 @@ The job requests a protected squash merge with the tested SHA as a server-side
 precondition. GitHub still enforces required checks, approvals, and branch
 freshness. If those requirements prevent a direct merge, the pull request stays
 open, and the workflow does not queue a merge for later. A new successful
-`Tests` run can try again. Require the ordinary test checks on the default
-branch and allow squash merges. Grant the reusable job `contents: write` and
-`pull-requests: read`.
+`Tests` run can try again.
+
+The job reads the merge API's HTTP status, not its message text. A refusal
+does not fail the run. GitHub uses 405 when the branch is behind, a
+requirement is unmet, or the base moved. It uses 409 when the head moved after
+the tested SHA. Either way, the job records a notice with GitHub's message and
+succeeds. Any other status, or no response, fails the run. That covers
+authentication or permission errors, validation errors, rate limits, and
+server errors. A 405 also covers a disabled squash merge method, which then
+shows only as a notice.
+
+With "Require branches to be up to date before merging", merging one
+Dependabot update leaves the others behind. They stay open until their branch
+moves. Dependabot rebases on its own only when a pull request conflicts with
+its target. It refuses `@dependabot rebase` from `GITHUB_TOKEN` and from GitHub
+Apps, so this workflow cannot ask for one. A maintainer with push access can
+comment `@dependabot rebase` on a behind pull request. Dependabot's rebased
+head then runs `Tests`, and the workflow merges it if it passes.
+
+Require the ordinary test checks on the default branch and allow squash
+merges. Grant the reusable job `contents: write` and `pull-requests: read`.
 Repository auto-merge does not need to be enabled. GitHub suppresses a separate
 `push` workflow after a merge using `GITHUB_TOKEN`.
 

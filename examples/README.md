@@ -20,7 +20,10 @@ Copy `examples/dependabot-automerge.yml` to
 the ordinary test checks on the default branch. The caller listens for
 `Tests` completion, and the shared workflow requests a protected squash merge
 of the exact Dependabot head that passed. It checks GitHub metadata without
-checking out or running the proposed dependency code.
+checking out or running the proposed dependency code. A refused merge is a
+notice, not a failure. With strict branch protection, comment
+`@dependabot rebase` on an update left behind by another merge. See
+[`docs/workflow-api.md`](../docs/workflow-api.md#dependabot-automergeyml).
 
 ## Shell repository
 
