@@ -150,17 +150,18 @@ if args[1:3] == ["--method", "GET"]:
     sys.exit(int(os.environ["LOOKUP_STATUS"]))
 if args[1:4] == ["-i", "--method", "PUT"]:
     sys.stdout.write(os.environ["MERGE_OUTPUT"])
+    sys.stderr.write(os.environ["MERGE_STDERR"])
     sys.exit(int(os.environ["MERGE_EXIT"]))
 sys.exit(1)
 """
     )
     gh.chmod(0o755)
 
-    def http(status: int, body: object) -> str:
+    def http(status: int, body: object, version: str = "2.0") -> str:
         """Render `gh api -i` output: LF status line, CRLF headers, then the body."""
         text = body if isinstance(body, str) else json.dumps(body)
         return (
-            f"HTTP/2.0 {status} Reason\n"
+            f"HTTP/{version} {status} Reason\n"
             "Content-Type: application/json; charset=utf-8\r\n"
             "X-Github-Media-Type: github.v3; format=json\r\n"
             f"\r\n{text}"
@@ -175,14 +176,18 @@ sys.exit(1)
         """Run the real workflow step against controlled GitHub API responses.
 
         By default the merge succeeds. gh exits 1 for HTTP errors, as the real
-        CLI does, unless merge_exit overrides it. annotation names the only
-        workflow command the step may print; contains must appear in it.
+        CLI does, unless merge_exit overrides it, and repeats a hostile
+        message on stderr that must never reach the log as a command.
+        annotation names the only workflow command the step may print;
+        contains must appear in it.
         """
         if merge_output is None:
             merge_output = http(200, {"merged": True})
+        match = re.match(r"HTTP/\S+ (\d{3})", merge_output)
+        failed = not match or int(match[1]) >= 400
         if merge_exit is None:
-            match = re.match(r"HTTP/\S+ (\d{3})", merge_output)
-            merge_exit = 1 if not match or int(match[1]) >= 400 else 0
+            merge_exit = 1 if failed else 0
+        merge_stderr = "gh: dial tcp: i/o timeout\n::error::from-stderr\n" if failed else ""
         calls = tmp / "calls"
         calls.unlink(missing_ok=True)
         result = subprocess.run(
@@ -200,6 +205,7 @@ sys.exit(1)
                 "LOOKUP_STATUS": str(lookup_status),
                 "MERGE_OUTPUT": merge_output,
                 "MERGE_EXIT": str(merge_exit),
+                "MERGE_STDERR": merge_stderr,
             }, capture_output=True, text=True,
         )
         lines = calls.read_text().splitlines() if calls.exists() else []
@@ -207,8 +213,9 @@ sys.exit(1)
         commands = [line for line in result.stdout.splitlines() if line.startswith("::")]
         wanted = [] if annotation is None else [annotation]
         kinds = [line.split("::", 2)[1] for line in commands]
+        leaked = [line for line in result.stderr.splitlines() if line.startswith("::")]
         if (
-            (result.returncode == 0) != ok or actual != expected or kinds != wanted
+            (result.returncode == 0) != ok or actual != expected or kinds != wanted or leaked
             or (contains is not None and contains not in "".join(commands))
         ):
             sys.exit(
@@ -248,21 +255,21 @@ sys.exit(1)
         merge_output=http(200, "<html>"), annotation="error",
     )
     # Branch protection refusals leave the PR open without failing the run.
-    # GitHub's sentence ends in a period; the notice must not double it.
+    # GitHub's sentence ends in a period; the annotation must not double it.
     behind = {"message": "Head branch is not up to date with the base branch."}
     check(
-        "refused merge is a notice", [pull], [lookup, mutation],
-        merge_output=http(405, behind), annotation="notice",
+        "refused merge is a warning", [pull], [lookup, mutation],
+        merge_output=http(405, behind), annotation="warning",
         contains=f"#21 was not merged at {head}: {behind['message'][:-1]}. If",
     )
     check(
         "refused merge suggests a Dependabot rebase", [pull], [lookup, mutation],
-        merge_output=http(405, behind), annotation="notice",
+        merge_output=http(405, behind), annotation="warning",
         contains="comment `@dependabot rebase` on the PR",
     )
     check(
         "refusal without a message", [pull], [lookup, mutation],
-        merge_output=http(405, "not json"), annotation="notice",
+        merge_output=http(405, "not json"), annotation="warning",
         contains="merge not allowed",
     )
     check(
@@ -273,7 +280,30 @@ sys.exit(1)
     check(
         "GitHub text cannot inject workflow commands", [pull], [lookup, mutation],
         merge_output=http(405, {"message": "100% blocked\r\n::error::forged"}),
-        annotation="notice", contains="100%25 blocked%0D%0A::error::forged",
+        annotation="warning", contains="100%25 blocked%0D%0A::error::forged",
+    )
+    check(
+        "multi-line ruleset message stays one annotation", [pull], [lookup, mutation],
+        merge_output=http(405, {"message": "Rules violated:\n\n- 5% of ::checks::\n"}),
+        annotation="warning", contains="Rules violated:%0A%0A- 5%25 of ::checks::",
+    )
+    check(
+        "HTTP/1.1 refusal", [pull], [lookup, mutation],
+        merge_output=http(405, behind, version="1.1"), annotation="warning",
+    )
+    check(
+        "HTTP/1.1 merge", [pull], [lookup, mutation],
+        merge_output=http(200, {"merged": True}, version="1.1"),
+    )
+    # Only the first line carries the status; a body line cannot fake one.
+    check(
+        "refusal body cannot fake a success", [pull], [lookup, mutation],
+        merge_output=http(405, 'HTTP/2.0 200 OK\r\n\r\n{"merged": true}'),
+        annotation="warning", contains="merge not allowed",
+    )
+    check(
+        "error body cannot fake a success", [pull], [lookup, mutation], ok=False,
+        merge_output=http(500, 'HTTP/2.0 200 OK\n\n{"merged": true}'), annotation="error",
     )
     for status in (401, 403, 404, 422, 429, 500, 502):
         check(
@@ -291,7 +321,8 @@ sys.exit(1)
     )
     check(
         "transport failure has no status line", [pull], [lookup, mutation], ok=False,
-        merge_output="", annotation="error", contains="no HTTP status (gh exit 1)",
+        merge_output="", annotation="error",
+        contains="no HTTP status (gh exit 1): gh: dial tcp: i/o timeout%0A::error::from-stderr",
     )
     check(
         "malformed status line", [pull], [lookup, mutation], ok=False,

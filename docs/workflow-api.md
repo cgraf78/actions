@@ -74,12 +74,13 @@ open, and the workflow does not queue a merge for later. A new successful
 
 The job reads the merge API's HTTP status, not its message text. A refusal
 does not fail the run. GitHub uses 405 when the branch is behind, a
-requirement is unmet, or the base moved. It uses 409 when the head moved after
-the tested SHA. Either way, the job records a notice with GitHub's message and
-succeeds. Any other status, or no response, fails the run. That covers
+requirement is unmet, or the base moved. The job records that as a warning
+with GitHub's message, because a 405 can also be permanent, for example when
+squash merges are disabled. GitHub uses 409 when the head moved after the
+tested SHA. The job records that as a notice, because the newer push gets its
+own `Tests` run. Any other status, or no response, fails the run. That covers
 authentication or permission errors, validation errors, rate limits, and
-server errors. A 405 also covers a disabled squash merge method, which then
-shows only as a notice.
+server errors.
 
 With "Require branches to be up to date before merging", merging one
 Dependabot update leaves the others behind. They stay open until their branch
