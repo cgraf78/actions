@@ -295,6 +295,20 @@ sys.exit(1)
         "HTTP/1.1 merge", [pull], [lookup, mutation],
         merge_output=http(200, {"merged": True}, version="1.1"),
     )
+    # Header blocks end at the first empty line, whether CRLF or LF-only.
+    check(
+        "LF-only headers before a refusal", [pull], [lookup, mutation],
+        merge_output='HTTP/2.0 405 Reason\nContent-Type: application/json\n\n'
+        + json.dumps(behind), annotation="warning", contains="not up to date",
+    )
+    check(
+        "LF-only headers before a merge", [pull], [lookup, mutation],
+        merge_output='HTTP/2.0 200 OK\nContent-Type: application/json\n\n{"merged": true}',
+    )
+    check(
+        "status line directly followed by the body", [pull], [lookup, mutation],
+        merge_output='HTTP/2.0 200 OK\n\r\n{"merged": true}',
+    )
     # Only the first line carries the status; a body line cannot fake one.
     check(
         "refusal body cannot fake a success", [pull], [lookup, mutation],
