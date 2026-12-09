@@ -84,11 +84,11 @@ jobs:
           # -i prints the HTTP status line even when gh exits nonzero, so the
           # outcome comes from the status code, never from message text.
           # gh's stderr repeats GitHub's message unescaped, so it is kept out
-          # of the log and used only, encoded, when there is no HTTP response.
+          # of the log and appears only, encoded, in failure annotations.
           gh_errors=$(mktemp)
           trap 'rm -f "$gh_errors"' EXIT
           gh_status=0
-          response=$(NO_COLOR=1 gh api -i --method PUT "repos/$GITHUB_REPOSITORY/pulls/$pr_number/merge" \
+          response=$(NO_COLOR=1 CLICOLOR_FORCE=0 gh api -i --method PUT "repos/$GITHUB_REPOSITORY/pulls/$pr_number/merge" \
             -f "sha=$HEAD_SHA" -f merge_method=squash 2>"$gh_errors") || gh_status=$?
           # Only the first line can carry the status, so the body cannot fake one.
           status_line=${response%%$'\n'*}
@@ -103,6 +103,8 @@ jobs:
           # CRLF. Plain Bash keeps custom runners to the documented tools.
           body=''
           in_body=''
+          # A here-string always ends in a newline; the -n test only guards a
+          # final unterminated line if the input source ever changes.
           while IFS= read -r line || [[ -n $line ]]; do
             if [[ -n $in_body ]]; then
               body+=$line$'\n'
@@ -137,7 +139,9 @@ jobs:
               annotate notice "Dependabot PR #$pr_number was not merged: its head moved after $HEAD_SHA was tested. The newer push gets its own Tests run.${message:+ GitHub: $message}"
               ;;
             *)
-              annotate error "Merge request for #$pr_number failed with HTTP $http_status: ${message:-no message}"
+              # gh adds hints such as a missing token permission on a 403.
+              gh_text=$(<"$gh_errors")
+              annotate error "Merge request for #$pr_number failed with HTTP $http_status: ${message:-no message}${gh_text:+ [$gh_text]}"
               exit 1
               ;;
           esac

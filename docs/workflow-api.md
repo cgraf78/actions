@@ -98,7 +98,7 @@ Repository auto-merge does not need to be enabled. GitHub suppresses a separate
 The optional `linux-runner` input accepts a JSON runner label string or label
 array, for example `'["self-hosted","Linux","X64","shell-ci"]'`. Empty retains
 `ubuntu-24.04`. A custom runner must provide Bash, `gh` with API pagination,
-and `jq`.
+`jq`, and `mktemp`.
 
 An example caller is available at `examples/dependabot-automerge.yml`. When
 upgrading from the old `pull_request_target` caller, update the caller and

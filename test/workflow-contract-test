@@ -172,14 +172,16 @@ sys.exit(1)
         ok: bool = True, head_sha: str = head, lookup_status: int = 0,
         merge_output: str | None = None, merge_exit: int | None = None,
         annotation: str | None = None, contains: str | None = None,
+        excludes: str | None = None,
     ) -> None:
         """Run the real workflow step against controlled GitHub API responses.
 
         By default the merge succeeds. gh exits 1 for HTTP errors, as the real
-        CLI does, unless merge_exit overrides it, and repeats a hostile
-        message on stderr that must never reach the log as a command.
+        CLI does, unless merge_exit overrides it, and repeats the message on
+        stderr as `gh: <message> (HTTP NNN)`; with no response it prints a
+        hostile transport error. Neither may reach the log as a command.
         annotation names the only workflow command the step may print;
-        contains must appear in it.
+        contains must appear in it and excludes must not.
         """
         if merge_output is None:
             merge_output = http(200, {"merged": True})
@@ -187,7 +189,17 @@ sys.exit(1)
         failed = not match or int(match[1]) >= 400
         if merge_exit is None:
             merge_exit = 1 if failed else 0
-        merge_stderr = "gh: dial tcp: i/o timeout\n::error::from-stderr\n" if failed else ""
+        if not match:
+            merge_stderr = "gh: dial tcp: i/o timeout\n::error::from-stderr\n"
+        elif failed:
+            raw_body = merge_output.split("\n\r\n", 1)[-1]
+            try:
+                gh_message = json.loads(raw_body).get("message", "")
+            except (ValueError, AttributeError):
+                gh_message = ""
+            merge_stderr = f"gh: {gh_message} (HTTP {match[1]})\n"
+        else:
+            merge_stderr = ""
         calls = tmp / "calls"
         calls.unlink(missing_ok=True)
         result = subprocess.run(
@@ -217,6 +229,7 @@ sys.exit(1)
         if (
             (result.returncode == 0) != ok or actual != expected or kinds != wanted or leaked
             or (contains is not None and contains not in "".join(commands))
+            or (excludes is not None and excludes in "".join(commands))
         ):
             sys.exit(
                 f"{name}: exit={result.returncode}, calls={actual}, commands={commands}\n"
@@ -259,7 +272,7 @@ sys.exit(1)
     behind = {"message": "Head branch is not up to date with the base branch."}
     check(
         "refused merge is a warning", [pull], [lookup, mutation],
-        merge_output=http(405, behind), annotation="warning",
+        merge_output=http(405, behind), annotation="warning", excludes="(HTTP 405)",
         contains=f"#21 was not merged at {head}: {behind['message'][:-1]}. If",
     )
     check(
@@ -275,7 +288,8 @@ sys.exit(1)
     check(
         "head moved after the test", [pull], [lookup, mutation],
         merge_output=http(409, {"message": "Head branch was modified."}),
-        annotation="notice", contains="its head moved",
+        annotation="notice", contains="Tests run. GitHub: Head branch was modified",
+        excludes="(HTTP 409)",
     )
     check(
         "GitHub text cannot inject workflow commands", [pull], [lookup, mutation],
@@ -294,6 +308,11 @@ sys.exit(1)
     check(
         "HTTP/1.1 merge", [pull], [lookup, mutation],
         merge_output=http(200, {"merged": True}, version="1.1"),
+    )
+    check(
+        "status line without a reason phrase", [pull], [lookup, mutation],
+        merge_output="HTTP/2.0 405\nContent-Type: application/json\r\n\r\n" + json.dumps(behind),
+        annotation="warning", contains="not up to date",
     )
     # Header blocks end at the first empty line, whether CRLF or LF-only.
     check(
@@ -323,7 +342,7 @@ sys.exit(1)
         check(
             f"HTTP {status} fails the run", [pull], [lookup, mutation], ok=False,
             merge_output=http(status, {"message": "nope"}), annotation="error",
-            contains=f"HTTP {status}: nope",
+            contains=f"HTTP {status}: nope [gh: nope (HTTP {status})]",
         )
     check(
         "other success status fails the run", [pull], [lookup, mutation], ok=False,
@@ -982,8 +1001,10 @@ contracts() {
   check '(.jobs.enable.steps | length) == 1 and .jobs.enable.steps[0].uses == null' dependabot-automerge.yml
   check '.jobs.enable.steps[0].env.HEAD_SHA == "${{ github.event.workflow_run.head_sha }}"' dependabot-automerge.yml
   check '.jobs.enable.steps[0].run | contains("--admin") | not' dependabot-automerge.yml
-  # The merge outcome comes from the HTTP status line, not gh's message text.
-  check '.jobs.enable.steps[0].run | contains("gh api -i --method PUT")' dependabot-automerge.yml
+  # The merge outcome comes from the HTTP status line, not gh's message text,
+  # and gh's unescaped stderr and color codes stay out of the log.
+  check '.jobs.enable.steps[0].run | contains("response=$(NO_COLOR=1 CLICOLOR_FORCE=0 gh api -i --method PUT ")' dependabot-automerge.yml
+  check '.jobs.enable.steps[0].run | contains("-f merge_method=squash 2>\"$gh_errors\") || gh_status=$?")' dependabot-automerge.yml
 
   # The self-caller delegates only Tests completion events. The reusable
   # workflow owns the Dependabot and exact-head checks.
