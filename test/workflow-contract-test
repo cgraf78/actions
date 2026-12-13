@@ -68,7 +68,7 @@ check_android_smoke() (
     "$root/.github/workflows/test.yml")
 
   export CC_VARIABLE=CC CC=smoke_cc EXPECTED_MACHINE=AArch64
-  export RUST_TARGET=aarch64-linux-android RUNNER_TEMP=/unused
+  export RUST_TARGET=aarch64-linux-android
   # shellcheck disable=SC2329 # Invoked by the workflow command in the child Bash.
   smoke_cc() { :; }
   # shellcheck disable=SC2329 # Invoked by the workflow command in the child Bash.
@@ -81,11 +81,13 @@ check_android_smoke() (
   }
   export -f smoke_cc cargo readelf
 
-  if ! READELF_STATUS=0 BASH_ENV='' bash --noprofile --norc -e -o pipefail -c "$run"; then
+  if ! RUNNER_TEMP=/unused READELF_STATUS=0 BASH_ENV='' \
+    bash --noprofile --norc -e -o pipefail -c "$run"; then
     printf 'workflow contract failed: Android smoke did not consume readelf output\n' >&2
     return 1
   fi
-  READELF_STATUS=42 BASH_ENV='' bash --noprofile --norc -e -o pipefail -c "$run" || status=$?
+  RUNNER_TEMP=/unused READELF_STATUS=42 BASH_ENV='' \
+    bash --noprofile --norc -e -o pipefail -c "$run" || status=$?
   if [[ $status -ne 42 ]]; then
     printf 'workflow contract failed: Android smoke readelf failure returned %s\n' "$status" >&2
     return 1
