@@ -102,7 +102,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Install pinned WezTerm
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@5602b95b8f3ed476b26cea847bd5fbbcc88fa9b9
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
         with:
           matrix-name: ${{ matrix.name }}
           profiles: wezterm-pinned
@@ -212,7 +212,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@5602b95b8f3ed476b26cea847bd5fbbcc88fa9b9
+        uses: cgraf78/actions/.github/actions/rust-toolchain@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
         with:
           toolchain: stable
           targets: ${{ matrix.rust-target }}
@@ -290,7 +290,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify internal Actions sync
-        uses: cgraf78/actions/.github/actions/verify-consumer-sync@5602b95b8f3ed476b26cea847bd5fbbcc88fa9b9
+        uses: cgraf78/actions/.github/actions/verify-consumer-sync@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
 
       - name: Verify internal action implementations
         shell: bash
@@ -345,6 +345,17 @@ jobs:
       - name: Audit workflows
         shell: bash
         run: zizmor --offline .github/workflows/*.yml
+
+      - name: Audit composite actions
+        shell: bash
+        run: |
+          shopt -s nullglob
+          action_files=(.github/actions/*/action.yml .github/actions/*/action.yaml)
+          if ((${#action_files[@]} == 0)); then
+            echo 'No composite action definitions found' >&2
+            exit 1
+          fi
+          zizmor --offline "${action_files[@]}"
 
       - name: Check workflow contracts
         shell: bash
