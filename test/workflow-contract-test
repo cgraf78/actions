@@ -1482,6 +1482,9 @@ contracts() {
   check '.jobs.quality.steps[] | select(.name == "Install zizmor").env.PIP_RETRIES == "3"' test.yml
   check '.jobs.quality.steps[] | select(.name == "Install ShellCheck")."timeout-minutes" == 10' test.yml
   check '.jobs.quality.steps[] | select(.name == "Install zizmor").env.ZIZMOR_VERSION == "1.29.0"' test.yml
+  check '.jobs.quality.steps[] | select(.name == "Audit composite actions").shell == "bash"' test.yml
+  check '.jobs.quality.steps[] | select(.name == "Audit composite actions").run | contains(".github/actions/*/action.yml .github/actions/*/action.yaml")' test.yml
+  check '.jobs.quality.steps[] | select(.name == "Audit composite actions").run | contains("zizmor --offline")' test.yml
   check '.jobs.quality.steps[] | select(.name == "Lint shell inventory").uses == "./.github/actions/shellcheck-inventory"' test.yml
   check '.jobs.quality.steps[] | select(.name == "Lint shell inventory").with."inventory-path" == ".github/shellcheck-files.txt"' test.yml
   check '[.jobs.quality.steps[] | select(.name == "Lint shell scripts")] | length == 0' test.yml

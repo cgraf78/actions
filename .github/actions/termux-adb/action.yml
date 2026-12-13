@@ -6,7 +6,7 @@ runs:
   steps:
     - name: Export helper path
       shell: bash
-      run: |-
+      run: |- # zizmor: ignore[github-env]
         set -euo pipefail
         helper="$GITHUB_ACTION_PATH/termux-adb.sh"
         wrapper_dir="$GITHUB_ACTION_PATH/bin"
@@ -27,12 +27,20 @@ runs:
         if [[ -z "$real_adb" ]]; then
           real_adb=$(command -v adb || true)
         fi
+        # These runner files are line-oriented. Validate the caller/SDK path
+        # and the action root before publishing either value to later steps.
+        if [[ $GITHUB_ACTION_PATH == *[$'\r\n']* || $real_adb == *[$'\r\n']* ]]; then
+          echo 'Termux ADB support paths must be single-line values' >&2
+          exit 1
+        fi
         if [[ ! -f "$helper" || -L "$helper" ||
           ! -x "$wrapper" || -L "$wrapper" ||
           ! -x "$real_adb" || "$real_adb" == "$wrapper" ]]; then
           echo "Termux ADB support is missing or unsafe: $GITHUB_ACTION_PATH" >&2
           exit 1
         fi
+        # The runner-owned action directory and resolved executable are needed
+        # across steps, including those inside the Android emulator action.
         printf 'TERMUX_ADB_HELPER=%s\nTERMUX_ADB_REAL=%s\n' \
           "$helper" "$real_adb" >>"$GITHUB_ENV"
         printf '%s\n' "$wrapper_dir" >>"$GITHUB_PATH"

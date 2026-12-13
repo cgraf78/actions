@@ -346,6 +346,17 @@ jobs:
         shell: bash
         run: zizmor --offline .github/workflows/*.yml
 
+      - name: Audit composite actions
+        shell: bash
+        run: |
+          shopt -s nullglob
+          action_files=(.github/actions/*/action.yml .github/actions/*/action.yaml)
+          if ((${#action_files[@]} == 0)); then
+            echo 'No composite action definitions found' >&2
+            exit 1
+          fi
+          zizmor --offline "${action_files[@]}"
+
       - name: Check workflow contracts
         shell: bash
         run: test/workflow-contract-test

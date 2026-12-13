@@ -120,9 +120,9 @@ for invalid_timeout in 0 -1 nope; do
   fi
   grep -Fq "invalid Termux ADB timeout: $invalid_timeout" \
     "$tmp/invalid-timeout-stderr" || {
-    printf 'termux adb test failed: invalid-timeout diagnostic is absent\n' >&2
-    exit 1
-  }
+      printf 'termux adb test failed: invalid-timeout diagnostic is absent\n' >&2
+      exit 1
+    }
   [[ ! -s "$ADB_CALLS" ]] || {
     printf 'termux adb test failed: invalid timeout invoked adb\n' >&2
     exit 1
@@ -181,9 +181,9 @@ elapsed=$((SECONDS - started))
 }
 grep -Fq "$TERMUX_ADB_SETUP_TIMEOUT_MARKER" \
   "$tmp/wrapper-stderr" || {
-  printf 'termux adb test failed: wrapper timeout marker is missing\n' >&2
-  exit 1
-}
+    printf 'termux adb test failed: wrapper timeout marker is missing\n' >&2
+    exit 1
+  }
 
 export ADB_BEHAVIOR=code124
 if TERMUX_ADB_TIMEOUT_SECONDS=2 "$adb_wrapper" \
@@ -360,6 +360,36 @@ staged_path=$(tail -n 1 "$stage_path")
   printf 'termux adb test failed: composite did not stage the wrapper\n' >&2
   exit 1
 }
+
+assert_unsafe_stage_rejected() {
+  local action_path=$1 real_adb=$2 context=$3
+  local env_file=$tmp/rejected-stage-env path_file=$tmp/rejected-stage-path
+  : >"$env_file"
+  : >"$path_file"
+  if GITHUB_ACTION_PATH="$action_path" TERMUX_ADB_REAL="$real_adb" \
+    GITHUB_ENV="$env_file" GITHUB_PATH="$path_file" bash -c "$action_script"; then
+    printf 'termux adb test failed: composite accepted %s\n' "$context" >&2
+    exit 1
+  fi
+  if [[ -s "$env_file" || -s "$path_file" ]]; then
+    printf 'termux adb test failed: composite wrote runner files for %s\n' "$context" >&2
+    exit 1
+  fi
+}
+
+newline_adb=$tmp/$'adb\nfixture'
+carriage_return_adb=$tmp/$'adb\rfixture'
+cp "$tmp/adb" "$newline_adb"
+cp "$tmp/adb" "$carriage_return_adb"
+assert_unsafe_stage_rejected "$GITHUB_ACTION_PATH" "$newline_adb" 'ADB path containing a newline'
+assert_unsafe_stage_rejected "$GITHUB_ACTION_PATH" "$carriage_return_adb" 'ADB path containing a carriage return'
+
+newline_action_path=$tmp/$'action\nfixture'
+mkdir -p "$newline_action_path/bin"
+cp "$tmp/adb" "$newline_action_path/bin/adb"
+cp "$GITHUB_ACTION_PATH/termux-adb.sh" "$newline_action_path/termux-adb.sh"
+assert_unsafe_stage_rejected "$newline_action_path" "$tmp/adb" 'action path containing a newline'
+
 export ADB_BEHAVIOR=success
 timeout_bin=$tmp/timeout-bin
 mkdir "$timeout_bin"
