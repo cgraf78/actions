@@ -172,7 +172,7 @@ jobs:
 
       - name: Install Rust
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/rust-toolchain@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/rust-toolchain@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
         with:
           toolchain: ${{ inputs.rust-toolchain }}
           components: clippy, rustfmt
@@ -254,7 +254,7 @@ jobs:
       - name: Install package smoke musl linker
         if: inputs.package-smoke-command != '' && inputs.package-smoke-musl-target != '' && inputs.package-smoke-install-musl-tools
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/musl-build-prereqs@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/musl-build-prereqs@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
 
       - name: Prepare package smoke
         if: inputs.package-smoke-command != '' && inputs.package-smoke-setup-command != ''
@@ -309,7 +309,7 @@ jobs:
       - name: Install minimum supported Rust
         if: inputs.msrv-toolchain != '' && inputs.msrv-command != ''
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/rust-toolchain@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/rust-toolchain@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
         with:
           toolchain: ${{ inputs.msrv-toolchain }}
 
@@ -349,7 +349,7 @@ jobs:
 
       - name: Install Rust
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/rust-toolchain@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/rust-toolchain@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
         with:
           toolchain: ${{ inputs.rust-toolchain }}
 
@@ -451,13 +451,13 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/rust-toolchain@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
         with:
           toolchain: ${{ inputs.rust-toolchain }}
           targets: aarch64-linux-android
 
       - name: Configure Android NDK toolchain
-        uses: cgraf78/actions/.github/actions/android-rust-toolchain@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/android-rust-toolchain@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
 
       - name: Build and smoke Android package
         shell: bash
