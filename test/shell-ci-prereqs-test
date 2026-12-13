@@ -96,7 +96,7 @@ assert_contains() {
 # Account for every bounded attempt, backoff, and forced
 # kill grace so the full path leaves runner overhead inside the 20m step cap.
 kill_after=${PKG_COMMAND_KILL_AFTER:-0}
-retry_window=$((2 * ((PKG_COMMAND_TIMEOUT + kill_after) * PKG_RETRIES + \
+retry_window=$((2 * ((PKG_COMMAND_TIMEOUT + kill_after) * PKG_RETRIES +
   5 * PKG_RETRIES * (PKG_RETRIES - 1) / 2)))
 if [ "$retry_window" -gt 900 ]; then
   printf 'not ok - package retry window (%ss) leaves too little headroom in the 20m step cap\n' \
@@ -114,7 +114,7 @@ printf 'ok - package retries fit beneath the prerequisite step timeout\n'
 curl_retries=${CURL_RETRIES:-3}
 curl_max_time=${CURL_MAX_TIME:-60}
 curl_retry_delay=${CURL_RETRY_DELAY:-1}
-curl_window=$(((curl_retries + 1) * curl_max_time + \
+curl_window=$(((curl_retries + 1) * curl_max_time +
   curl_retries * curl_retry_delay))
 # An authenticated metadata lookup can add up to two 15-second attempts
 # with a one-second retry delay before downloading the archive.

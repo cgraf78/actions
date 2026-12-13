@@ -89,10 +89,10 @@ github_release_download() (
       _github_release_id=$(jq -er --arg name "$_github_release_name" \
         '[.assets[] | select(.name == $name)] | if length == 1 then .[0].id else empty end' \
         "$_github_release_stage/release") || {
-        printf 'GitHub release %s %s has no unique asset named %s\n' \
-          "$_github_release_repo" "$_github_release_tag" "$_github_release_name" >&2
-        return 1
-      }
+          printf 'GitHub release %s %s has no unique asset named %s\n' \
+            "$_github_release_repo" "$_github_release_tag" "$_github_release_name" >&2
+          return 1
+        }
       case "$_github_release_id" in
         '' | *[!0-9]*)
           printf 'invalid GitHub release asset ID\n' >&2

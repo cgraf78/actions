@@ -40,9 +40,9 @@ read -r -a retry_delays <<<"${ANDROID_SDK_RETRY_DELAYS-30 90}"
   $ANDROID_SDK_BUILD_TOOLS_VERSION =~ ^[0-9]+(\.[0-9]+)*(-rc[0-9]+)?$ &&
   $attempt_timeout =~ ^[1-9][0-9]*$ &&
   $kill_after =~ ^[1-9][0-9]*$ ]] || {
-  notice 'invalid Android SDK package or retry configuration'
-  exit 2
-}
+    notice 'invalid Android SDK package or retry configuration'
+    exit 2
+  }
 for delay in "${retry_delays[@]}"; do
   [[ $delay =~ ^[0-9]+$ ]] || {
     notice "invalid retry delay: $delay"

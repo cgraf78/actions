@@ -55,9 +55,9 @@ dotfiles_bootstrap_verify_engine_origin() {
   set -- $metadata
   [[ $# -eq 3 && $1 == 100755 && $2 == blob &&
     $3 =~ ^[0-9a-f]{40}$ && $path == install.sh ]] || {
-    echo "selected Dot revision has an unsafe installer entry: $revision" >&2
-    return 1
-  }
+      echo "selected Dot revision has an unsafe installer entry: $revision" >&2
+      return 1
+    }
 }
 
 dotfiles_bootstrap_prepare_engine_origin() {
@@ -139,9 +139,9 @@ dotfiles_bootstrap_stage_payload() {
   parent=${destination%/*}
   [[ -n "$parent" && "$parent" != "$destination" &&
     -d "$parent" && ! -L "$parent" ]] || {
-    echo "dotfiles bootstrap stage parent is not a regular directory: $parent" >&2
-    return 1
-  }
+      echo "dotfiles bootstrap stage parent is not a regular directory: $parent" >&2
+      return 1
+    }
   [[ ! -e "$destination" && ! -L "$destination" ]] || {
     echo "dotfiles bootstrap stage destination already exists: $destination" >&2
     return 1

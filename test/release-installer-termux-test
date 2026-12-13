@@ -30,7 +30,7 @@ case $#:${1:-} in
 esac
 
 if [[ "$(uname -o 2>/dev/null)" != Android || -z "${PREFIX:-}" ||
-! -x "$PREFIX/bin/env" || ! -x "$PREFIX/bin/bash" ]]; then
+  ! -x "$PREFIX/bin/env" || ! -x "$PREFIX/bin/bash" ]]; then
   "$require_termux" && fail "not a Termux host (uname -o, PREFIX/bin/env, PREFIX/bin/bash)"
   printf '%s\n' 'release-installer-termux-test: skipped (not a Termux host)'
   exit 0

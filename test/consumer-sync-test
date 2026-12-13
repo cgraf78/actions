@@ -366,8 +366,8 @@ out=$("$sync" "$consumer" 2>&1) && fail "unrepresentable alias unexpectedly sync
 [[ "$out" == *'cannot rewrite Actions reference in .github/workflows/alias.yml:'* ]] ||
   fail "unrepresentable alias did not explain the preflight failure: $out"
 [[ $(cksum <"$alias_workflow") == "$before_alias" &&
-$(cksum <"$consumer/.github/cgraf78-actions.lock") == "$before_lock" &&
-$(cksum <"$consumer/.github/workflows/test.yml") == "$before_other" ]] ||
+  $(cksum <"$consumer/.github/cgraf78-actions.lock") == "$before_lock" &&
+  $(cksum <"$consumer/.github/workflows/test.yml") == "$before_other" ]] ||
   fail "unrepresentable alias rewrote a dependency file"
 git -C "$consumer" rm -f -- .github/workflows/alias.yml >/dev/null || exit "$?"
 
@@ -576,7 +576,7 @@ out=$("$missing_source/consumer-ci/sync.sh" "$consumer" 2>&1) &&
 [[ "$out" == *'installer provider is not a tracked regular file: installer-common/exclusive-mkdir.sh'* ]] ||
   fail "incomplete installer source did not fail preflight: $out"
 [[ $(<"$consumer/.github/cgraf78-actions.lock") == "$want" &&
-$(cksum <"$consumer/.github/workflows/test.yml") == "$before_workflow" ]] ||
+  $(cksum <"$consumer/.github/workflows/test.yml") == "$before_workflow" ]] ||
   fail "incomplete provider source rewrote the consumer lock or workflow"
 
 chmod 0644 "$consumer/install.sh"
