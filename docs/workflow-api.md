@@ -675,10 +675,11 @@ directly executable or when the test is meant to verify the script under the
 stock shell regardless of its shebang.
 
 Modern Bash provisioning is opt-in so ordinary Bash 3.2 consumers retain the
-stock runner environment and avoid unrelated Homebrew/network work. A caller
-that exercises a Bash-runtime handoff can use `pre_provision_command` to prove
-its Bash-3.2-only failure contract before setting `provision_modern_bash: true`;
-the final `command` receives the validated candidate path in
+Intel runner and avoid unrelated Homebrew work. The provisioning lane runs on
+Apple Silicon, where Homebrew supplies a prebuilt Bash and macOS still provides
+the stock Bash 3.2 interpreter. Callers can use `pre_provision_command` to check
+the stock-shell failure path before the modern candidate is installed. The final
+`command` receives the validated candidate path in
 `CHECKOUT_INSTALLER_TEST_MODERN_BASH`.
 
 ## `rust-ci.yml`
