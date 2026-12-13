@@ -28,7 +28,9 @@ permissions:
 jobs:
   smoke:
     name: macOS
-    runs-on: macos-15-intel
+    # Apple Silicon has Homebrew bottles for the modern Bash candidate.
+    # Both images retain Apple's stock /bin/bash for the compatibility checks.
+    runs-on: ${{ inputs.provision_modern_bash && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
