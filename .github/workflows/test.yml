@@ -102,7 +102,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Install pinned WezTerm
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
         with:
           matrix-name: ${{ matrix.name }}
           profiles: wezterm-pinned
@@ -126,15 +126,15 @@ jobs:
       android-package-smoke-command: |
         cargo build --locked --target "$RUST_TARGET"
         binary="target/$RUST_TARGET/debug/actions-rust-smoke"
-        readelf -h "$binary" | grep -Fq AArch64
-        readelf -l "$binary" | grep -Fq /system/bin/linker64
+        readelf -h "$binary" | grep -F AArch64 >/dev/null
+        readelf -l "$binary" | grep -F /system/bin/linker64 >/dev/null
       # Exercise the pure-Rust path deliberately: the target should be added,
       # while the host musl linker package remains skipped.
       package-smoke-musl-target: x86_64-unknown-linux-musl
       package-smoke-command: |
         cargo build --release --locked --target "$RUST_TARGET"
         readelf -h "target/$RUST_TARGET/release/actions-rust-smoke" |
-          grep -Fq 'UNIX - System V'
+          grep -F 'UNIX - System V' >/dev/null
       termux-host-command: |
         cargo build --locked --target "$RUST_TARGET" \
           --target-dir "$RUNNER_TEMP/actions-rust-smoke-target"
@@ -212,7 +212,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/rust-toolchain@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
         with:
           toolchain: stable
           targets: ${{ matrix.rust-target }}
@@ -235,8 +235,9 @@ jobs:
           cargo new --quiet --bin --vcs none "$crate"
           cargo build --manifest-path "$crate/Cargo.toml" --target "$RUST_TARGET"
           binary="$crate/target/$RUST_TARGET/debug/android-rust-smoke"
-          readelf -h "$binary" | grep -Fq "$EXPECTED_MACHINE"
-          readelf -l "$binary" | grep -Fq '/system/bin/linker64'
+          # Drain readelf so pipefail reports its failures without a SIGPIPE race.
+          readelf -h "$binary" | grep -F "$EXPECTED_MACHINE" >/dev/null
+          readelf -l "$binary" | grep -F '/system/bin/linker64' >/dev/null
 
   release-installer-bash32:
     name: Release installer / Bash 3.2
@@ -290,7 +291,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify internal Actions sync
-        uses: cgraf78/actions/.github/actions/verify-consumer-sync@f11fd8a9351dbc32cdc406e81b02d6cca7a740e7
+        uses: cgraf78/actions/.github/actions/verify-consumer-sync@b48cda8764c3e42b13f917875ca9cb8db3c3ca5c
 
       - name: Verify internal action implementations
         shell: bash

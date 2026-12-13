@@ -352,7 +352,7 @@ fi
 for index in "${!INFRA_STALL_MARKERS[@]}"; do
   printf '%s\n%s\n' "${INFRA_STALL_MARKERS[index]}" \
     'Error: Process completed with exit code 1.' | stamp \
-    >"$tmp/sdk-logs/61.log"
+      >"$tmp/sdk-logs/61.log"
   run_case marker-each "$tmp/sdk-jobs.json" "$tmp/sdk-logs"
   grep -Fq 'rerun-failed-jobs' "$tmp/marker-each/gh-calls" ||
     fail "INFRA_STALL_MARKERS[$index] was not rerun"
@@ -898,7 +898,7 @@ write_jobs "$tmp/result-aggregate-jobs.json" \
   '83:shell / Required:failure'
 printf '%s\n' "$PACKAGE_COMMAND_STALL_MARKER" \
   'Error: Process completed with exit code 124.' | stamp \
-  >"$tmp/infra-logs/81.log"
+    >"$tmp/infra-logs/81.log"
 run_case result-aggregate "$tmp/result-aggregate-jobs.json" "$tmp/infra-logs"
 grep -Fq 'rerun-failed-jobs' "$tmp/result-aggregate/gh-calls" ||
   fail "stall with a Result aggregate was not rerun"

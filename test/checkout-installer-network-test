@@ -114,9 +114,9 @@ for ps_stat_mode in failed empty; do
     CGRAF78_CHECKOUT_INSTALL_REPO_URL="file://$remote" \
     bash -s <"$source_work/install.sh" \
     >"$tmp/completion-$ps_stat_mode.out" 2>&1 || {
-    sed -n '1,120p' "$tmp/completion-$ps_stat_mode.out" >&2
-    fail "checkout did not recognize completed Git when ps stat was $ps_stat_mode"
-  }
+      sed -n '1,120p' "$tmp/completion-$ps_stat_mode.out" >&2
+      fail "checkout did not recognize completed Git when ps stat was $ps_stat_mode"
+    }
   [[ $SECONDS -lt 3 && -f $tmp/completion-$ps_stat_mode.log &&
     -d $completion_managed/.git ]] ||
     fail "checkout waited for the Git deadline when ps stat was $ps_stat_mode"

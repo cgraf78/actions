@@ -200,15 +200,15 @@ capability_dot_release_stage() (
   github_release_download "$repo" "$tag" "$tarball" "$scratch/$tarball" \
     --connect-timeout 10 --max-time 120 \
     --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors || {
-    echo "could not download $tarball" >&2
-    return 1
-  }
+      echo "could not download $tarball" >&2
+      return 1
+    }
   github_release_download "$repo" "$tag" "$sidecar" "$scratch/$sidecar" \
     --connect-timeout 10 --max-time 60 \
     --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors || {
-    echo "could not download $sidecar" >&2
-    return 1
-  }
+      echo "could not download $sidecar" >&2
+      return 1
+    }
   capability_dot_release_verify_checksum "$scratch/$tarball" "$scratch/$sidecar" || return
   mv -f -- "$scratch/$tarball" "$dest/$tarball" || return
   printf '%s\n' "$dest/$tarball"

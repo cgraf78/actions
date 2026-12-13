@@ -126,7 +126,7 @@ is_retryable_apt_mirror_failure() {
     "$log" | tail -n 1) || return 1
   [[ -n "$final_apt" ]] || return 1
   final_fetch=$(grep -F 'Failed to fetch' "$log" | tail -n 1) || return 1
-  if ! printf '%s\n' "$final_fetch" | grep -Eq ' 5[0-9][0-9]( |$)'; then
+  if ! grep -Eq ' 5[0-9][0-9]( |$)' <<<"$final_fetch"; then
     return 1
   fi
   final_exit=$(grep -E 'Process completed with exit code 100\.' "$log" |
@@ -161,11 +161,11 @@ is_retryable_termux_apt_network_failure() {
   grep -Eq 'Uses: [^ ]+/\.github/workflows/_termux-ci\.yml@' "$log" ||
     return 1
   final_fetch=$(grep -F 'Failed to fetch' "$log" | tail -n 1) || return 1
-  printf '%s\n' "$final_fetch" | grep -Eiq \
-    'cannot initiate the connection|network is unreachable|something wicked happened resolving|temporary failure resolving|could not resolve|connection timed out|error reading from server' ||
+  grep -Eiq \
+    'cannot initiate the connection|network is unreachable|something wicked happened resolving|temporary failure resolving|could not resolve|connection timed out|error reading from server' <<<"$final_fetch" ||
     return 1
-  grep -E '(^| )E: ' "$log" | tail -n 1 | grep -Eq \
-    'E: (Failed to fetch|Unable to fetch some archives|Unable to locate package)' ||
+  grep -E '(^| )E: ' "$log" | tail -n 1 | grep -E \
+    'E: (Failed to fetch|Unable to fetch some archives|Unable to locate package)' >/dev/null ||
     return 1
   final_exit=$(grep -E \
     "##\\[error\\](The process '[^']+' failed with exit code|Process completed with exit code) [0-9]+" \

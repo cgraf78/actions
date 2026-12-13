@@ -134,9 +134,9 @@ grep -Fq "release_binary_version_style='commit'" \
 grep -Fq "release_install_init_subcommand='runinit'" \
   "$keyed_consumer/install.sh" ||
   fail "generated installer omitted the init-subcommand policy"
-/bin/bash "$keyed_consumer/install.sh" --help | grep -Fq -- '--init' ||
+/bin/bash "$keyed_consumer/install.sh" --help | grep -F -- '--init' >/dev/null ||
   fail "keyed installer help omitted the init option"
-if /bin/bash "$consumer/install.sh" --help | grep -Fq -- '--init'; then
+if /bin/bash "$consumer/install.sh" --help | grep -F -- '--init' >/dev/null; then
   fail "keyless installer help advertised the init option"
 fi
 if /bin/bash "$consumer/install.sh" --init >/dev/null 2>&1; then
@@ -321,8 +321,8 @@ HOME="$init_argv_root/home" \
   --man-dir "$init_argv_root/man" --init plain 'two words' '*' '' >/dev/null ||
   fail "keyed post-install init failed"
 [[ $(<"$init_argv_log.count") == 4 && $(<"$init_argv_log.0") == plain &&
-$(<"$init_argv_log.1") == 'two words' && $(<"$init_argv_log.2") == '*' &&
-! -s "$init_argv_log.3" ]] ||
+  $(<"$init_argv_log.1") == 'two words' && $(<"$init_argv_log.2") == '*' &&
+  ! -s "$init_argv_log.3" ]] ||
   fail "post-install init did not preserve argv exactly"
 [[ -L "$init_argv_control/current" && -x "$init_argv_command" &&
   ! -e "$init_argv_control/lock" ]] ||
@@ -424,7 +424,7 @@ control_root="$data_home/cgraf78/.example-tool-standalone"
 [[ $(readlink "$control_root/current") =~ ^releases/[^/]+$ ]] ||
   fail "active release link no longer matches the Shdeps handoff contract"
 [[ $(cat "$control_root/owner") == 'cgraf78/actions release-installer v1' &&
-$(wc -c <"$control_root/owner" | tr -d ' ') == 37 ]] ||
+  $(wc -c <"$control_root/owner" | tr -d ' ') == 37 ]] ||
   fail "owner marker no longer matches the Shdeps handoff contract"
 [[ ! -e "$control_root/lock" ]] ||
   fail "completed install left the lock Shdeps treats as an active installer"
@@ -1554,7 +1554,7 @@ fi
 [[ $(readlink "$parent_control/current") == "$parent_current" ]] ||
   fail "symlinked releases directory changed the active link"
 if find "$parent_symlink_root/outside-releases" -mindepth 1 -print -quit |
-  grep -q .; then
+  grep . >/dev/null; then
   fail "installer copied archive bytes through a symlinked releases directory"
 fi
 
@@ -1613,7 +1613,7 @@ fi
 [[ $(readlink "$rename_control/current") == "$rename_current" ]] ||
   fail "activation rename failure changed the previous current link"
 if find "$rename_control" -maxdepth 1 -name '.current.*' -print -quit |
-  grep -q .; then
+  grep . >/dev/null; then
   fail "activation rename failure left a temporary current link"
 fi
 

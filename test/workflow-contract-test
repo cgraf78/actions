@@ -61,6 +61,39 @@ check_no_unsupervised_adb() {
   fi
 }
 
+check_android_smoke() (
+  local run status=0
+  run=$(yq -er \
+    '.jobs.android-rust-toolchain.steps[] | select(.name == "Cross-build Android smoke binary").run' \
+    "$root/.github/workflows/test.yml")
+
+  export CC_VARIABLE=CC CC=smoke_cc EXPECTED_MACHINE=AArch64
+  export RUST_TARGET=aarch64-linux-android
+  # shellcheck disable=SC2329 # Invoked by the workflow command in the child Bash.
+  smoke_cc() { :; }
+  # shellcheck disable=SC2329 # Invoked by the workflow command in the child Bash.
+  cargo() { :; }
+  # shellcheck disable=SC2329 # Invoked by the workflow command in the child Bash.
+  readelf() {
+    # A match near the start of a large stream exposes an early-closing grep.
+    printf 'Machine: AArch64\nInterpreter: /system/bin/linker64\n%200000s\n' ''
+    return "${READELF_STATUS:-0}"
+  }
+  export -f smoke_cc cargo readelf
+
+  if ! RUNNER_TEMP=/unused READELF_STATUS=0 BASH_ENV='' \
+    bash --noprofile --norc -e -o pipefail -c "$run"; then
+    printf 'workflow contract failed: Android smoke did not consume readelf output\n' >&2
+    return 1
+  fi
+  RUNNER_TEMP=/unused READELF_STATUS=42 BASH_ENV='' \
+    bash --noprofile --norc -e -o pipefail -c "$run" || status=$?
+  if [[ $status -ne 42 ]]; then
+    printf 'workflow contract failed: Android smoke readelf failure returned %s\n' "$status" >&2
+    return 1
+  fi
+)
+
 check_required_jobs() {
   local jobs
   jobs=$(yq -o=json -I=0 '.jobs' "$root/.github/workflows/test.yml")
@@ -1647,6 +1680,7 @@ check_termux_host_cleanup
 contracts
 check_termux_cores
 check_android_sdk_packages
+check_android_smoke
 check_no_literal_infra_markers
 check_dependabot_merge
 check_mise_refresh_scope
