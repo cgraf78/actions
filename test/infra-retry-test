@@ -188,6 +188,36 @@ if grep -Fq 'rerun-failed-jobs' "$tmp/recovered-docker/gh-calls"; then
   fail "a recovered Docker pull masked an application failure"
 fi
 
+# GitHub can stop a hosted runner mid-job; the runner reports that as its own
+# error annotation, which is infrastructure and retries.
+mkdir "$tmp/runner-shutdown-logs"
+cat >"$tmp/runner-shutdown-logs/11.log" <<'EOF'
+##[group]Run test/run
+ok 1 - first case
+##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
+##[error]The operation was canceled.
+EOF
+run_case runner-shutdown "$tmp/infra-jobs.json" "$tmp/runner-shutdown-logs"
+grep -Fq 'rerun-failed-jobs' "$tmp/runner-shutdown/gh-calls" ||
+  fail "runner shutdown was not rerun"
+grep -Fq 'allowlisted runner shutdown' "$tmp/runner-shutdown/stdout" ||
+  fail "runner shutdown classification was not reported"
+
+# The same words in step output, without the runner's annotation, are not
+# evidence of a shutdown and must keep a real failure red.
+mkdir "$tmp/runner-shutdown-prose-logs"
+cat >"$tmp/runner-shutdown-prose-logs/11.log" <<'EOF'
+##[group]Run test/run
+echo "The runner has received a shutdown signal."
+assertion failed: expected success, got 1
+##[error]Process completed with exit code 1.
+EOF
+run_case runner-shutdown-prose "$tmp/infra-jobs.json" \
+  "$tmp/runner-shutdown-prose-logs"
+if grep -Fq 'rerun-failed-jobs' "$tmp/runner-shutdown-prose/gh-calls"; then
+  fail "runner shutdown prose masked an application failure"
+fi
+
 # Newer GitHub CLI releases refuse to print logs containing terminal control
 # bytes unless the caller explicitly opts in. The retry action never renders a
 # downloaded log, so the exact refusal can safely retry the same private-file

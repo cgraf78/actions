@@ -173,6 +173,17 @@ is_retryable_termux_apt_network_failure() {
   [[ "$final_exit" =~ exit\ code\ 100\.?$ ]]
 }
 
+is_retryable_runner_shutdown() {
+  local log=$1
+
+  # GitHub stops a hosted runner mid-job (host maintenance or preemption)
+  # and the runner itself reports it as an error annotation, then cancels the
+  # step. Nothing the repository did caused it. Match only the runner's
+  # `##[error]` annotation: step scripts echoed into the log appear as plain
+  # lines, so prose quoting this message cannot match.
+  grep -Eq '##\[error\]The runner has received a shutdown signal\.' "$log"
+}
+
 # Sets `stall_marker` to the matched token so the caller can report it.
 is_retryable_bounded_stall() {
   local log=$1 marker
@@ -311,6 +322,9 @@ main() {
       retryable_leaf=$((retryable_leaf + 1))
     elif is_retryable_termux_apt_network_failure "$log"; then
       notice "allowlisted Termux apt network failure: $name"
+      retryable_leaf=$((retryable_leaf + 1))
+    elif is_retryable_runner_shutdown "$log"; then
+      notice "allowlisted runner shutdown: $name"
       retryable_leaf=$((retryable_leaf + 1))
     elif is_retryable_bounded_stall "$log"; then
       notice "allowlisted bounded infrastructure stall ($stall_marker): $name"
