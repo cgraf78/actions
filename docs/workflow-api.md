@@ -205,7 +205,10 @@ exhausted curl's retries before repository inventory began, and the
 `infra-stall:` markers this repository's own supervisors print when a bounded
 step gives up: package commands that hit their deadline, Android SDK package
 installs that exhausted their attempts, and Termux emulator setup (package
-service, APK install, bootstrap) that never became ready. It does not retry
+service, APK install, bootstrap) that never became ready. It also retries a
+job whose hosted runner GitHub shut down mid-job, recognized only by the
+runner's own `##[error]The runner has received a shutdown signal.`
+annotation, so it can apply after repository code started. It does not retry
 ShellCheck findings, tests, builds, package-manager dependency or conflict
 errors, authentication failures, or mixed infrastructure/application
 failures.
