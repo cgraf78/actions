@@ -40,7 +40,9 @@ and every literal ref, and shell CI's `shellcheck-inventory` owns the typed
 ShellCheck inventory. Each overlay keeps its own workflow-shape assertions.
 
 `capability_dot_release_install` reads `DOT_TEST_DOT_RELEASE_TAG` (default
-`latest`, resolved once through the anonymous `releases/latest` redirect) and
+`latest`, resolved once through the authenticated REST endpoint when a
+credential and `jq` are available, otherwise the anonymous
+`releases/latest` redirect; a denied API lookup falls back to anonymous) and
 `DOT_TEST_DOT_RELEASE_REPO` (default `cgraf78/dot`). Capability CI floats to
 the newest release because the matrix images carry no Rust toolchain to build
 Dot from source; an explicit tag still selects that exact release.
