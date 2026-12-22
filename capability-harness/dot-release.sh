@@ -134,16 +134,67 @@ capability_dot_release_extract() {
   fi
 }
 
-# Print the repository's latest published Dot tag using the anonymous web
-# redirect. The GitHub credential remains available for the exact assets.
-capability_dot_release_latest_tag() {
-  local repo=${1:-} releases response effective tag status=0
+# Print the repository's latest published Dot tag. With a GitHub credential
+# and jq available, resolve through the authenticated REST endpoint: the
+# anonymous web redirect shares GitHub's unauthenticated abuse limits across
+# every parallel matrix job on a runner address and answers 403 under load
+# (dotfiles-nvim scheduled run 51021911711, Fedora job). A repository-scoped
+# workflow token can be denied another repository, so a denied API lookup
+# falls back to the anonymous redirect, exactly like the asset download in
+# github-release.sh; transport and server failures keep their own status.
+capability_dot_release_latest_tag() (
+  # A subshell, so set +x cannot leak the credential into an xtrace log or
+  # mutate the caller's shell options.
+  set +x
+  local repo=${1:-} releases response effective tag status=0 token http body
   [[ -n $repo ]] || {
     echo 'Dot latest-tag lookup is missing the repository' >&2
     return 1
   }
   _capability_dot_release_valid_repo "$repo" || return 1
   releases=https://github.com/$repo/releases
+  token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+  # Reject config syntax and control bytes without imposing one token prefix,
+  # matching github-release.sh; an unusable credential means anonymous.
+  case $token in
+    *[!a-zA-Z0-9_.-]*) token= ;;
+  esac
+  if [[ -n $token ]] && command -v jq >/dev/null 2>&1; then
+    # Authorization goes to curl through stdin, never argv or a file, and
+    # -q keeps a host curlrc from changing the request.
+    response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+      curl -q -fsS --config - --header 'Accept: application/vnd.github+json' \
+        --proto '=https' --proto-redir '=https' \
+        --connect-timeout 10 --max-time 30 \
+        --retry 1 --retry-delay 1 --retry-max-time 16 --retry-all-errors \
+        -w '\n%{http_code}' \
+        "https://api.github.com/repos/$repo/releases/latest") || status=$?
+    http=${response##*$'\n'}
+    body=${response%$'\n'*}
+    # Curl can report success when Retry-After exceeds the retry window even
+    # though the final response was an HTTP error.
+    if [[ $status == 0 && $http == 2[0-9][0-9] ]]; then
+      tag=$(printf '%s' "$body" | jq -er '.tag_name // empty') || tag=
+      [[ $tag =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$ ]] || {
+        echo "unexpected latest-release tag from the GitHub API" >&2
+        return 1
+      }
+      printf '%s\n' "$tag"
+      return 0
+    fi
+    case "$status:$http" in
+      22:301 | 22:401 | 22:403 | 22:404 | 0:301 | 0:401 | 0:403 | 0:404)
+        printf 'GitHub release API access unavailable for %s (HTTP %s); trying anonymous lookup\n' \
+          "$repo" "$http" >&2
+        ;;
+      *)
+        printf 'could not resolve the latest Dot release for %s (curl exit %s, HTTP %s)\n' \
+          "$repo" "$status" "$http" >&2
+        return 1
+        ;;
+    esac
+    status=0
+  fi
   response=$(curl -q -fsSIL -o /dev/null -w '%{http_code} %{url_effective}' \
     --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 \
     --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors \
@@ -168,7 +219,7 @@ capability_dot_release_latest_tag() {
     return 1
   }
   printf '%s\n' "$tag"
-}
+)
 
 # Download and verify a requested release into an empty DEST. Print its
 # absolute archive path so a separate, credential-free worker can extract it.

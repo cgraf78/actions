@@ -18,6 +18,7 @@ if [[ ${1:-} == --dot-latest-loopback ]]; then
       --connect-to "github.com:443:127.0.0.1:$loopback_port" "$@"
   }
   loopback_cert=$3 loopback_port=$4
+  unset GH_TOKEN GITHUB_TOKEN
   # shellcheck source=capability-harness/dot-release.sh
   . "$2"
   capability_dot_release_latest_tag cgraf78/dot
@@ -289,7 +290,7 @@ stub_bin="$tmp/stub-bin"
 assets="$tmp/assets"
 mkdir -p "$stub_bin" "$assets"
 # Resolve real tools first so the stubs below can shadow only curl and uname.
-for tool in bash cat cp mkdir mktemp mv rm ls sed tar gzip sha256sum shasum awk dirname env; do
+for tool in bash cat cp mkdir mktemp mv rm ls sed tar gzip sha256sum shasum awk dirname env jq; do
   tool_path=$(command -v "$tool" 2>/dev/null) || continue
   ln -s "$tool_path" "$stub_bin/$tool"
 done
@@ -303,6 +304,8 @@ while (($#)); do
   case $1 in
     -o | --output) out=$2; shift 2 ;;
     -w) write_out=$2; shift 2 ;;
+    --config) cat >"$STUB_CURL_LOG.config"; shift 2 ;;
+    --header) shift 2 ;;
     --connect-timeout | --max-time | --retry | --retry-delay | --retry-max-time | --proto | --proto-redir)
       shift 2
       ;;
@@ -318,6 +321,16 @@ if [[ $head == true ]]; then
     *) exit 98 ;;
   esac
   exit 0
+fi
+if [[ $url == https://api.github.com/repos/cgraf78/dot/releases/latest ]]; then
+  api_status=${STUB_API_STATUS:-200}
+  if [[ $api_status == 200 ]]; then
+    printf '{"tag_name":"%s"}' "${STUB_API_TAG:-}"
+    printf '\n%s' "$api_status"
+    exit 0
+  fi
+  printf '\n%s' "$api_status"
+  exit 22
 fi
 asset=$STUB_ASSETS/${url##*/}
 [[ -f $asset ]] || exit 22
@@ -385,8 +398,16 @@ make_asset "$other_tag" linux-x86_64-musl
 # PATH, matching how consumer runners call it under `set -euo pipefail`.
 release() {
   # shellcheck disable=SC2016 # The child shell expands its own arguments.
-  env -u PREFIX PATH="$stub_bin" bash -c \
+  env -u PREFIX -u GH_TOKEN -u GITHUB_TOKEN PATH="$stub_bin" bash -c \
     'set -euo pipefail; . "$1"; shift; "$@"' _ "$harness/dot-release.sh" "$@"
+}
+
+# Latest-tag lookup with explicit environment assignments (credentials).
+release_with_env() {
+  # shellcheck disable=SC2016 # The child shell expands its own arguments.
+  env -u PREFIX PATH="$stub_bin" "$@" bash -c \
+    'set -euo pipefail; . "$1"; capability_dot_release_latest_tag cgraf78/dot' \
+    _ "$harness/dot-release.sh"
 }
 
 platform_case() {
@@ -440,6 +461,64 @@ out=$(STUB_HTTP_STATUS=429 STUB_EFFECTIVE="https://github.com/cgraf78/dot/releas
   release capability_dot_release_latest_tag cgraf78/dot 2>&1) &&
   fail 'latest-tag lookup accepted HTTP 429 after curl reported success'
 [[ "$out" == *'HTTP 429'* ]] || fail 'latest-tag lookup did not report HTTP 429'
+
+# With a credential and jq, the latest tag resolves through the
+# authenticated REST endpoint instead of the anonymous web redirect, whose
+# shared abuse limits answer 403 under parallel matrix load. The credential
+# travels in curl's stdin config, never argv.
+if command -v jq >/dev/null 2>&1; then
+  : >"$STUB_CURL_LOG"
+  : >"$STUB_CURL_LOG.config"
+  export STUB_API_TAG=$other_tag STUB_EFFECTIVE="https://github.com/cgraf78/dot/releases/tag/$release_tag"
+  got=$(release_with_env GH_TOKEN=test-token-123) ||
+    fail "authenticated latest-tag lookup failed"
+  [[ "$got" == "$other_tag" ]] ||
+    fail "authenticated latest-tag lookup returned $got"
+  grep -F 'https://api.github.com/repos/cgraf78/dot/releases/latest' \
+    "$STUB_CURL_LOG" >/dev/null ||
+    fail "authenticated latest-tag lookup did not use the REST endpoint"
+  if grep -F 'github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG" >/dev/null; then
+    fail "authenticated latest-tag lookup still used the anonymous redirect"
+  fi
+  if grep -F 'test-token-123' "$STUB_CURL_LOG" >/dev/null; then
+    fail "latest-tag lookup put the credential in curl argv"
+  fi
+  grep -F 'Authorization: Bearer test-token-123' "$STUB_CURL_LOG.config" >/dev/null ||
+    fail "latest-tag lookup did not send the credential through curl config"
+
+  # The credential must not reach an xtrace log either.
+  # shellcheck disable=SC2016 # The child shell expands its own arguments.
+  diagnostics=$(env -u PREFIX PATH="$stub_bin" GH_TOKEN=test-token-123 bash -c \
+    'set -euo pipefail; . "$1"; set -x; capability_dot_release_latest_tag cgraf78/dot' \
+    _ "$harness/dot-release.sh" 2>&1) ||
+    fail "authenticated latest-tag lookup failed under xtrace"
+  [[ $diagnostics != *'test-token-123'* ]] ||
+    fail "authenticated latest-tag lookup leaked the credential under xtrace"
+  [[ $diagnostics == *"$other_tag"* ]] ||
+    fail "authenticated latest-tag lookup under xtrace returned unexpected output"
+
+  # A repository-scoped token denied the release repository falls back to
+  # the anonymous redirect, like the asset download does.
+  export STUB_API_STATUS=403
+  got=$(release_with_env GH_TOKEN=test-token-123 2>/dev/null) ||
+    fail "denied API latest-tag lookup did not fall back"
+  [[ "$got" == "$release_tag" ]] ||
+    fail "denied API fallback returned $got"
+  unset STUB_API_STATUS
+
+  # A server failure keeps its own status instead of masking it behind the
+  # anonymous path.
+  : >"$STUB_CURL_LOG"
+  export STUB_API_STATUS=500
+  out=$(release_with_env GH_TOKEN=test-token-123 2>&1) &&
+    fail "latest-tag lookup accepted an API server failure"
+  [[ "$out" == *'HTTP 500'* ]] ||
+    fail "latest-tag lookup did not report the API server failure"
+  if grep -F 'github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG" >/dev/null; then
+    fail "API server failure fell back to the anonymous redirect"
+  fi
+  unset STUB_API_STATUS STUB_API_TAG STUB_EFFECTIVE
+fi
 
 # A real HTTPS redirect reaches a long Retry-After only at its final URL.
 # Some curl releases report exit zero when that retry would exceed the budget.
