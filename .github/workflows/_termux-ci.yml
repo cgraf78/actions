@@ -66,12 +66,13 @@ jobs:
     name: Android / Termux x86_64
     runs-on: ${{ fromJSON(inputs.linux-runner || '"ubuntu-24.04"') }}
     # Inner limits reserve at most 690s for SDK package installs (three 190s
-    # attempts plus 120s of backoff), 600s for boot, and 2304s for sequential
-    # ADB work, including the 1200s caller command, the bounded package-service
-    # wait (about 119s), two 120s install attempts, and the 35s failure-only
-    # crash-log dump. Keep at least five minutes of outer headroom for
-    # checkout, downloads, host setup, and runner overhead.
-    timeout-minutes: 67
+    # attempts plus 120s of backoff), 600s for boot, and 2544s for sequential
+    # ADB work, including 1440s for the runner (its GitHub API wait and the
+    # caller command), the bounded package-service wait (about 119s), two 120s
+    # install attempts, and the 35s failure-only crash-log dump. Keep at least
+    # five minutes of outer headroom for checkout, downloads, host setup, and
+    # runner overhead.
+    timeout-minutes: 71
     steps:
       - name: Validate emulator CPU allocation
         shell: bash
@@ -401,6 +402,50 @@ jobs:
             *) echo "working-directory escapes checkout" >&2; exit 1 ;;
           esac
           cd "$workdir_path"
+          # The emulator sometimes refuses every connection to api.github.com
+          # within milliseconds while github.com works, for longer than the
+          # callers' own retries, so a caller that looks up a release fails at
+          # once. Wait a bounded time for the API and record where connections
+          # stop, because the cause is not known. Many callers never use the
+          # API, so running out of time only warns.
+          trace_github() {
+            local host
+            for host in api.github.com github.com; do
+              printf 'connection trace for %s:\n' "$host"
+              # A refused request, or `sed` closing the pipe early, must not
+              # stop the job.
+              curl -q -sSIv -o /dev/null --connect-timeout 10 --max-time 20 \
+                "https://$host/" 2>&1 | sed -n 's/^\* /  /p' | sed 8q || :
+            done
+          }
+          wait_for_github_api() {
+            local limit=$1 start=$SECONDS tries=0 rc
+            while :; do
+              tries=$((tries + 1))
+              rc=0
+              # Any HTTP answer will do; this endpoint costs no rate limit.
+              curl -q -sS -o /dev/null --connect-timeout 10 --max-time 20 \
+                https://api.github.com/rate_limit || rc=$?
+              if ((rc == 0)); then
+                ((tries == 1)) ||
+                  printf '::notice::api.github.com answered in Termux after %ss (%s tries)\n' \
+                    "$((SECONDS - start))" "$tries"
+                return 0
+              fi
+              printf 'api.github.com: try %s failed after %ss (curl exit %s)\n' \
+                "$tries" "$((SECONDS - start))" "$rc"
+              ((tries > 1)) || trace_github
+              ((SECONDS - start < limit)) || break
+              sleep 5
+            done
+            trace_github
+            printf '::warning::api.github.com did not answer in Termux for %ss (%s tries, last curl exit %s); a command that needs the GitHub API will fail\n' \
+              "$((SECONDS - start))" "$tries" "$rc"
+          }
+          # The same condition installs curl above.
+          if has_profile base || [[ "$setup" == dotfiles ]]; then
+            wait_for_github_api 180
+          fi
           # Empty files mean no token; GH_TOKEN stays the explicit dependency
           # token and GITHUB_TOKEN may be the read-only workflow fallback, the
           # same precedence host commands get.
@@ -499,7 +544,8 @@ jobs:
             termux_adb 30 shell run-as com.termux tar -C files/usr/tmp -xf -
 
           echo "Running caller command inside Termux"
-          termux_adb 1200 shell run-as com.termux \
+          # 20 minutes for the caller, plus the runner's wait for the GitHub API.
+          termux_adb 1440 shell run-as com.termux \
             files/usr/bin/bash files/usr/tmp/termux-ci-runner
           SCRIPT
           } >"$RUNNER_TEMP/termux-ci-host.sh"
