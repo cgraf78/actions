@@ -128,8 +128,9 @@ fail() {
   [[ $(cat "$download") == public && $(cat "$log") == "$case_url" ]] ||
     fail "a working public download still used the REST API"
 
+  export MOCK_PUBLIC_REFUSALS=1
   diagnostics=$(
-    export GH_TOKEN=$fake_token GITHUB_TOKEN=other-fixture-token MOCK_PUBLIC_REFUSALS=1
+    export GH_TOKEN=$fake_token GITHUB_TOKEN=other-fixture-token
     {
       set -x
       run_download
@@ -150,7 +151,6 @@ https://api.github.com/repos/owner/project/releases/assets/81" ]] ||
     $lookup != *'--retry-delay'* ]] ||
     fail "release lookup does not outlast a short outage"
 
-  export MOCK_PUBLIC_REFUSALS=1
   GH_TOKEN=$fake_token MOCK_RELEASE_STATUS=404 run_download
   [[ $(cat "$download") == public && $(tail -n 1 "$log") == "$case_url" ]] ||
     fail "unavailable cross-repo API did not fall back to the public asset"

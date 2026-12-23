@@ -262,13 +262,13 @@ capability_dot_release_stage() (
   tarball=dot-$tag-$platform.tar.gz
   sidecar=$tarball.sha256
   github_release_download "$repo" "$tag" "$tarball" "$scratch/$tarball" \
-    --connect-timeout 10 --max-time 120 \
+    --connect-timeout 10 --max-time 120 --speed-limit 1024 --speed-time 30 \
     --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors || {
       echo "could not download $tarball" >&2
       return 1
     }
   github_release_download "$repo" "$tag" "$sidecar" "$scratch/$sidecar" \
-    --connect-timeout 10 --max-time 60 \
+    --connect-timeout 10 --max-time 60 --speed-limit 1024 --speed-time 30 \
     --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors || {
       echo "could not download $sidecar" >&2
       return 1
