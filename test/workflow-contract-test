@@ -819,6 +819,66 @@ check_termux_host_cleanup() {
   done
 }
 
+# Run the generated runner's own API wait against a stub curl and a clock that
+# only `sleep` moves. Its callers may not need the API, so it must never fail.
+check_termux_api_wait() {
+  local script functions tmp
+  script=$(yq -r '.jobs.termux.steps[] | select(.name == "Prepare Termux host runner").run' \
+    "$root/.github/workflows/_termux-ci.yml")
+  functions=$(sed -n '/^trace_github() {$/,/^}$/p; /^wait_for_github_api() {$/,/^}$/p' <<<"$script")
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmp"' RETURN
+
+  # $1 is the number of refused API requests before the first answer.
+  run_api_wait() {
+    : >"$tmp/calls"
+    API_REFUSALS=$1 CALLS=$tmp/calls bash -c '
+      set -euo pipefail
+      unset SECONDS # Once unset, it no longer follows the real clock.
+      SECONDS=0
+      sleep() { SECONDS=$((SECONDS + $1)); }
+      curl() {
+        printf "%s\n" "$*" >>"$CALLS"
+        case "$*" in
+          *v*https://*/) printf "* connect to %s failed\n< header\n" "${*: -1}" >&2; return 7 ;;
+        esac
+        (($(grep -c rate_limit "$CALLS") > API_REFUSALS)) || return 7
+      }
+      eval "$1"
+      wait_for_github_api 180
+    ' api-wait "$functions" >"$tmp/output" 2>&1 || {
+      echo 'workflow contract failed: the Termux GitHub API wait failed the job' >&2
+      return 1
+    }
+  }
+
+  run_api_wait 0 || return 1
+  [[ ! -s $tmp/output && $(wc -l <"$tmp/calls") -eq 1 ]] || {
+    echo 'workflow contract failed: a reachable GitHub API was not left alone' >&2
+    return 1
+  }
+  run_api_wait 3 || return 1
+  if ! grep -Fxq '::notice::api.github.com answered in Termux after 15s (4 tries)' "$tmp/output" ||
+    ! grep -Fxq 'api.github.com: try 1 failed after 0s (curl exit 7)' "$tmp/output" ||
+    ! grep -Fxq '  connect to https://github.com/ failed' "$tmp/output" ||
+    grep -Fq '< header' "$tmp/output"; then
+    echo 'workflow contract failed: a late GitHub API answer was not explained' >&2
+    cat "$tmp/output" >&2
+    return 1
+  fi
+  run_api_wait 1000 || return 1
+  grep -Fq '::warning::api.github.com did not answer in Termux for 180s (37 tries, last curl exit 7)' \
+    "$tmp/output" || {
+      echo 'workflow contract failed: the Termux GitHub API wait is unbounded or silent' >&2
+      cat "$tmp/output" >&2
+      return 1
+    }
+  grep -Fxq '  wait_for_github_api 180' <<<"$script" || {
+    echo 'workflow contract failed: the Termux runner does not wait for the GitHub API' >&2
+    return 1
+  }
+}
+
 check_termux_cores() {
   local script cores
   script=$(yq -r '.jobs.termux.steps[] | select(.name == "Validate emulator CPU allocation").run' \
@@ -902,15 +962,20 @@ check_rust_test_shards() {
   done
 }
 
-# The live Termux job reserves 20 minutes for caller code. Prove the explicit
+# The live Termux job reserves 20 minutes for caller code, plus four for the
+# wait for the GitHub API that runs in the same ADB window. Prove the explicit
 # emulator boot and every sequential ADB window still leave five minutes for
 # checkout, APK download, host preparation, and runner overhead under the cap.
-termux_job_window=$((50 * 60))
-termux_caller_window=1200
+termux_job_window=$((71 * 60))
+termux_caller_window=1440
+termux_sdk_window=690
 termux_emulator_boot_window=600
 termux_adb_kill_window=5
+# In order: the package-service wait, two APK installs, the launch, the
+# bootstrap poll, the copies into the sandbox, the runner, and the crash dump.
 termux_adb_window=$((
-  120 + termux_adb_kill_window +
+  119 +
+  2 * (120 + termux_adb_kill_window) +
   30 + termux_adb_kill_window +
   30 * (3 + termux_adb_kill_window + 1) +
   30 + termux_adb_kill_window +
@@ -918,9 +983,10 @@ termux_adb_window=$((
   2 * (30 + termux_adb_kill_window) +
   120 + termux_adb_kill_window +
   30 + termux_adb_kill_window +
-  termux_caller_window + termux_adb_kill_window))
-termux_overhead=$((termux_job_window - termux_emulator_boot_window -
-  termux_adb_window))
+  termux_caller_window + termux_adb_kill_window +
+  30 + termux_adb_kill_window))
+termux_overhead=$((termux_job_window - termux_sdk_window -
+  termux_emulator_boot_window - termux_adb_window))
 if [[ "$termux_overhead" -lt 300 ]]; then
   printf 'workflow contract failed: Termux inner windows leave only %ss overhead\n' \
     "$termux_overhead" >&2
@@ -1253,7 +1319,7 @@ contracts() {
   check '.on.workflow_call.inputs."dotfiles-shdeps-update-policy".default == "config"' _termux-ci.yml
   check '.on.workflow_call.inputs."dotfiles-shdeps-update-policy".required == false' _termux-ci.yml
   check '.on.workflow_call.inputs."dotfiles-shdeps-update-policy".type == "string"' _termux-ci.yml
-  check '.jobs.termux."timeout-minutes" == 67' _termux-ci.yml
+  check '.jobs.termux."timeout-minutes" == 71' _termux-ci.yml
   check '.jobs.termux.steps[] | select(.name == "Run caller tests in Termux").with."emulator-boot-timeout" == 600' _termux-ci.yml
   # Android 11's misaligned GWP-ASan blocks crash Rust callers at random.
   check '.jobs.termux.steps[] | select(.name == "Run caller tests in Termux").with."api-level" >= 31' _termux-ci.yml
@@ -1709,6 +1775,7 @@ check_no_literal_infra_markers() {
 }
 
 check_termux_host_cleanup
+check_termux_api_wait
 contracts
 check_termux_cores
 check_android_sdk_packages
