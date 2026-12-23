@@ -320,8 +320,8 @@ bounded() {
 
 # Whether the requested command is an `apt-get update`: the one
 # `apt-get` invocation whose failure modes are index-fetch failures
-# rather than package semantics. Both mirror failover and the stall
-# classification use this single definition so they cannot diverge.
+# rather than package semantics. Mirror failover and the stall
+# classification both use this definition so they cannot diverge.
 apt_get_update_command() {
   case "$*" in
     *apt-get*' update') return 0 ;;
@@ -329,10 +329,29 @@ apt_get_update_command() {
   esac
 }
 
+apt_install_command() {
+  case "$*" in
+    *apt-get*install* | *apt*' install'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# A bounded-timeout kill can interrupt dpkg mid-unpack. Without recovery
+# the next install attempt then fails with exit 100 ("dpkg was
+# interrupted") even though the package set is fine, turning a transient
+# stall into a permanent failure. dpkg --configure -a completes the
+# interrupted configuration and is a no-op on a healthy system.
+_pkg_repair_install() {
+  apt_install_command "$@" || return 0
+  # shellcheck disable=SC2086
+  bounded $SUDO env DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
+}
+
 retry_pkg() {
   if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
   _attempt=1
   _attempt_limit=$PKG_RETRIES
+  _install_moved=false
   while :; do
     if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
     _pkg_deadline=
@@ -360,15 +379,37 @@ retry_pkg() {
     if apt_get_update_command "$@" && [ "$_rc" -eq 100 ]; then
       _stall=true
     fi
+    # apt keeps using the indexes of the mirror it left, and the next one may
+    # not have a version they name. That 404 is the first mirror's stall too.
+    if [ "$_install_moved" = true ] && [ "$_rc" -eq 100 ]; then
+      _stall=true
+    fi
     # A stall should try another mirror instead of spending the remaining
-    # watchdogs on the same one. The first switch can use the one extra
-    # attempt reserved for failover. Further switches consume an ordinary
-    # retry, so the previous overall watchdog budget is unchanged.
-    if apt_get_update_command "$@" && [ "$_stall" = true ] &&
-      { [ "$_attempt" -lt "$_attempt_limit" ] || [ "$_attempt_limit" -eq "$PKG_RETRIES" ]; } &&
-      failover_ubuntu_archive_mirror; then
-      _attempt_limit=$((PKG_RETRIES + 1))
+    # watchdogs on the same one. The first switch of an update can use the one
+    # extra attempt reserved for failover. Further switches consume an
+    # ordinary retry, so the previous overall watchdog budget is unchanged.
+    #
+    # An install downloads too, and a mirror can serve the indexes and then
+    # crawl. It gets no extra attempt, because the step must reach the stall
+    # marker before its own time limit. A slow maintainer script looks the
+    # same here and moves the job off a healthy mirror; the attempt itself
+    # costs no more than repeating it there.
+    _failover=false
+    if [ "$_stall" = true ]; then
+      if [ "$_attempt" -lt "$_attempt_limit" ]; then
+        if apt_get_update_command "$@" || apt_install_command "$@"; then _failover=true; fi
+      elif [ "$_attempt_limit" -eq "$PKG_RETRIES" ] && apt_get_update_command "$@"; then
+        _failover=true
+      fi
+    fi
+    if [ "$_failover" = true ] && failover_ubuntu_archive_mirror; then
+      if apt_install_command "$@"; then
+        _install_moved=true
+      else
+        _attempt_limit=$((PKG_RETRIES + 1))
+      fi
       _attempt=$((_attempt + 1))
+      _pkg_repair_install "$@"
       continue
     fi
     if [ "$_attempt" -ge "$_attempt_limit" ]; then
@@ -384,17 +425,7 @@ retry_pkg() {
     echo "package command failed (attempt $_retry_number/$PKG_RETRIES, exit $_rc); retrying in ${_delay}s..." >&2
     sleep "$_delay"
     if _pkg_read_cancellation; then return "$pkg_cancel_status"; fi
-    # A bounded-timeout kill can interrupt dpkg mid-unpack. Without recovery
-    # the next install attempt then fails with exit 100 ("dpkg was
-    # interrupted") even though the package set is fine, turning a transient
-    # stall into a permanent failure. dpkg --configure -a completes the
-    # interrupted configuration and is a no-op on a healthy system.
-    case "$*" in
-      *apt-get*install* | *apt*' install'*)
-        # shellcheck disable=SC2086
-        bounded $SUDO env DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
-        ;;
-    esac
+    _pkg_repair_install "$@"
     _attempt=$((_attempt + 1))
   done
 }
