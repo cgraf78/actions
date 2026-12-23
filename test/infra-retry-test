@@ -68,6 +68,12 @@ render_termux_setup() {
   render_step _termux-ci.yml 'Run caller tests in Termux'
 }
 
+# The run under test, as the runs API describes it. Cases replace it through
+# run_json, and give the runs of the same event and branch, by default the run
+# alone, through branch_runs_json.
+push_run='{"event":"push","run_number":40,"workflow_id":77,"head_repository":{"id":5},"head_branch":"main"}'
+pull_run='{"event":"pull_request","run_number":40,"workflow_id":77,"head_repository":{"id":5},"head_branch":"topic"}'
+
 run_case() {
   local name=$1
   local jobs=$2
@@ -76,6 +82,7 @@ run_case() {
   local conclusion=${5:-failure}
   local log_fetch_mode=${6:-normal}
   local case_dir="$tmp/$name"
+  local run=${run_json-$push_run}
   mkdir -p "$case_dir/bin"
 
   cat >"$case_dir/bin/gh" <<'EOF'
@@ -115,6 +122,16 @@ case "$*" in
     ;;
   *'/rerun-failed-jobs'*)
     ;;
+  # The query for the run itself, then the one for its workflow's runs. The
+  # real gh applies --jq, so do the same to the canned responses.
+  *'/actions/runs/12345 --jq '*)
+    [[ -n "${FAKE_RUN:-}" ]] || exit 1
+    jq -r "${@: -1}" <<<"$FAKE_RUN"
+    ;;
+  *"/actions/workflows/77/runs -f event=$FAKE_EVENT -f branch=$FAKE_BRANCH -F per_page=100 --jq "*)
+    [[ -n "${FAKE_BRANCH_RUNS:-}" ]] || exit 1
+    jq -r "${@: -1}" <<<"$FAKE_BRANCH_RUNS"
+    ;;
   *)
     printf 'unexpected gh call: %s\n' "$*" >&2
     exit 2
@@ -127,6 +144,10 @@ EOF
     FAKE_JOBS="$jobs" \
     FAKE_LOGS="$logs" \
     FAKE_LOG_FETCH_MODE="$log_fetch_mode" \
+    FAKE_RUN="$run" \
+    FAKE_EVENT="$(jq -r '.event // empty' <<<"$run")" \
+    FAKE_BRANCH="$(jq -r '.head_branch // empty' <<<"$run")" \
+    FAKE_BRANCH_RUNS="${branch_runs_json-{\"workflow_runs\":[$run]\}}" \
     GH_TOKEN=test-token \
     TARGET_CONCLUSION="$conclusion" \
     TARGET_REPOSITORY=cgraf78/example \
@@ -169,6 +190,43 @@ if grep -Fq -- '--allow-escape-sequences' "$tmp/infra/gh-calls"; then
 fi
 grep -Fq 'rerunning failed jobs once' "$tmp/infra/stdout" ||
   fail "retry decision was not reported"
+
+# A rerun counts as the newest run, so the CI workflows would cancel a later
+# commit's run for it, on a pull request or on a branch. Retry only the newest
+# one, and nothing when that cannot be established.
+expect_retry() {
+  local name=$1 want=$2 got=left
+  local run_json=$3 branch_runs_json=$4
+  run_case "$name" "$tmp/infra-jobs.json" "$tmp/infra-logs"
+  if grep -Fq 'rerun-failed-jobs' "$tmp/$name/gh-calls"; then got=rerun; fi
+  [[ "$got" == "$want" ]] || fail "$name: run was $got, want $want"
+  [[ "$want" == rerun ]] ||
+    grep -Fq 'not the newest run of its pull request or branch' "$tmp/$name/stdout" ||
+    fail "$name: the reason was not reported"
+}
+own_run='{"run_number":40,"head_repository":{"id":5}}'
+older_run='{"run_number":39,"head_repository":{"id":5}}'
+newer_run='{"run_number":41,"head_repository":{"id":5}}'
+other_fork_run='{"run_number":41,"head_repository":{"id":6}}'
+deleted_fork_run='{"run_number":41,"head_repository":null}'
+expect_retry pull-newest rerun "$pull_run" \
+  "{\"workflow_runs\":[$own_run,$older_run]}"
+expect_retry pull-superseded left "$pull_run" \
+  "{\"workflow_runs\":[$newer_run,$own_run]}"
+expect_retry pull-other-fork rerun "$pull_run" \
+  "{\"workflow_runs\":[$other_fork_run,$deleted_fork_run,$own_run]}"
+expect_retry push-newest rerun "$push_run" \
+  "{\"workflow_runs\":[$own_run,$older_run]}"
+expect_retry push-superseded left "$push_run" \
+  "{\"workflow_runs\":[$newer_run,$own_run]}"
+expect_retry pull-unknown-run left '' ''
+expect_retry run-without-fields left '{}' "{\"workflow_runs\":[$own_run]}"
+expect_retry run-without-event left "${push_run/'"push"'/null}" \
+  "{\"workflow_runs\":[$own_run]}"
+expect_retry pull-unlisted-runs left "$pull_run" ''
+expect_retry pull-empty-list left "$pull_run" '{"workflow_runs":[]}'
+expect_retry pull-deleted-fork left \
+  "${pull_run/'{"id":5}'/null}" "{\"workflow_runs\":[$own_run]}"
 
 # A runner warning can describe an early pull attempt that later worked. It
 # must not cover up a repository failure once the container has started.

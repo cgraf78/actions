@@ -62,6 +62,7 @@ fail() {
     for arg; do
       [[ $arg != *"$fake_token"* ]] || return 90
     done
+    printf '%s\n' "$*" >>"$log.args"
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --config)
@@ -125,6 +126,12 @@ fail() {
     fail "authenticated transfer leaked credentials or returned unexpected bytes"
   [[ $(tail -n 1 "$log") == https://api.github.com/repos/owner/project/releases/assets/81 ]] ||
     fail "authenticated transfer did not request the REST asset"
+
+  # A fixed one-second delay gave up during outages of a few seconds.
+  lookup=$(grep -F '/releases/tags/v1' "$log.args")
+  [[ $lookup == *'--no-fail --retry 4 --retry-all-errors --retry-max-time 60 '* &&
+    $lookup != *'--retry-delay'* ]] ||
+    fail "release lookup does not outlast a short outage"
 
   GH_TOKEN=$fake_token MOCK_RELEASE_STATUS=404 run_download
   [[ $(cat "$download") == public && $(tail -n 1 "$log") == "$case_url" ]] ||
@@ -477,6 +484,10 @@ if command -v jq >/dev/null 2>&1; then
   grep -F 'https://api.github.com/repos/cgraf78/dot/releases/latest' \
     "$STUB_CURL_LOG" >/dev/null ||
     fail "authenticated latest-tag lookup did not use the REST endpoint"
+  if ! grep -F -e '--retry 4 --retry-max-time 60 ' "$STUB_CURL_LOG" >/dev/null ||
+    grep -F -e '--retry-delay' "$STUB_CURL_LOG" >/dev/null; then
+    fail "authenticated latest-tag lookup does not outlast a short outage"
+  fi
   if grep -F 'github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG" >/dev/null; then
     fail "authenticated latest-tag lookup still used the anonymous redirect"
   fi

@@ -226,6 +226,34 @@ is_retryable_step_timeout() {
     "$log"
 }
 
+# Succeeds unless the failed run is known to be the newest of its kind.
+#
+# The CI workflows cancel an older run when a newer one starts for the same
+# pull request, or for the same event on the same branch, and a rerun counts as
+# starting. Retrying a run whose branch has since moved on would therefore
+# cancel the CI of the newest commit and spend runners on one nobody is waiting
+# for. Read the workflow's run list, not the pull request: it needs no
+# permission beyond the actions access that the rerun itself uses, and it
+# covers pull requests from forks.
+is_superseded() {
+  local run newest event number branch workflow head_repository
+
+  run=$(gh api "repos/$TARGET_REPOSITORY/actions/runs/$TARGET_RUN_ID" --jq \
+    '[.event, .run_number, .workflow_id, .head_repository.id, .head_branch] | @tsv') ||
+    return 0
+  IFS=$'\t' read -r event number workflow head_repository branch <<<"$run"
+  [[ "$event" =~ ^[a-z_]+$ && "$number" =~ ^[0-9]+$ && "$workflow" =~ ^[0-9]+$ &&
+    "$head_repository" =~ ^[0-9]+$ && -n "$branch" ]] || return 0
+  # Two forks can use the same branch name, so compare the head repository too.
+  newest=$(gh api --method GET \
+    "repos/$TARGET_REPOSITORY/actions/workflows/$workflow/runs" \
+    -f "event=$event" -f "branch=$branch" -F per_page=100 --jq \
+    "[.workflow_runs[] | select(.head_repository.id == $head_repository) | .run_number] | max") ||
+    return 0
+  [[ "$newest" =~ ^[0-9]+$ ]] || return 0
+  ((newest > number))
+}
+
 validate_inputs() {
   [[ "$TARGET_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || {
     notice "invalid repository: $TARGET_REPOSITORY"
@@ -344,6 +372,11 @@ main() {
   fi
   if ((retryable_leaf == 0 || unclassified_leaf > 0)); then
     notice "leaving run failed without automatic retry"
+    return 0
+  fi
+
+  if is_superseded; then
+    notice "not the newest run of its pull request or branch, or that is unknown; leaving run failed"
     return 0
   fi
 

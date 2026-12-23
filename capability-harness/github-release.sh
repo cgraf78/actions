@@ -82,9 +82,13 @@ github_release_download() (
 
   if [ -n "$_github_release_token" ] && command -v jq >/dev/null 2>&1; then
     _github_release_base=https://api.github.com/repos/$_github_release_repo/releases
+    # No --retry-delay: curl then doubles its wait from one second, so the
+    # lookup outlasts a short GitHub outage instead of failing the job.
+    # --no-fail keeps a denied lookup (401, 403, 404) from being retried: curl
+    # still retries outages, and _github_release_curl reports the HTTP error.
     if _github_release_http=$(_github_release_api application/vnd.github+json \
-      --connect-timeout 10 --max-time 15 --retry 1 --retry-all-errors \
-      --retry-delay 1 --retry-max-time 16 \
+      --connect-timeout 10 --max-time 15 --no-fail --retry 4 --retry-all-errors \
+      --retry-max-time 60 \
       --output "$_github_release_stage/release" "$_github_release_base/tags/$_github_release_tag"); then
       _github_release_id=$(jq -er --arg name "$_github_release_name" \
         '[.assets[] | select(.name == $name)] | if length == 1 then .[0].id else empty end' \
