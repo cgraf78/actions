@@ -992,9 +992,36 @@ contracts() {
   check ".jobs.enable.runs-on == $(jq -Rn --arg value "$linux_default" '$value')" dependabot-automerge.yml
   check ".jobs.termux.runs-on == $(jq -Rn --arg value "$linux_default" '$value')" _termux-ci.yml
   check ".jobs.select-platforms.runs-on == $(jq -Rn --arg value "$linux_latest" '$value')" _shell-platforms.yml
-  check '.jobs.select-platforms.outputs.matrix == "${{ steps.runners.outputs.matrix }}"' _shell-platforms.yml
+  check '.jobs.select-platforms.outputs.matrix == "${{ steps.proof.outputs.matrix || steps.runners.outputs.matrix }}"' _shell-platforms.yml
   check '.jobs.select-platforms.steps[] | select(.id == "runners").env.LINUX_RUNNER == "${{ inputs.linux-runner }}"' _shell-platforms.yml
   check '.jobs.select-platforms.steps[] | select(.id == "runners").env.PLATFORM_MATRIX == "${{ steps.platforms.outputs.matrix }}"' _shell-platforms.yml
+  # A push may only skip macOS where the caller asks for it, only on the
+  # default branch, and never by failing or by an unanswered lookup. The two
+  # sides must describe the call identically, or no record is ever found.
+  local public worker kind
+  for kind in shell rust; do
+    public=$kind-ci.yml worker=_$kind-platforms.yml
+    check '.on.workflow_call.inputs.macos-on-main.default == "always"' "$public"
+    check '.on.workflow_call.inputs.macos-on-main.default == "always"' "$worker"
+    check '.jobs.platforms.with.macos-on-main == "${{ inputs.macos-on-main }}"' "$public"
+    check '.jobs.platforms.with.caller-inputs == "${{ toJSON(inputs) }}"' "$public"
+    check '.jobs.select-platforms.steps[] | select(.id == "proof").if == "inputs.macos-on-main == '"'when-changed'"' && github.event_name == '"'push'"' && github.ref == format('"'refs/heads/{0}'"', github.event.repository.default_branch)"' "$worker"
+    check '.jobs.select-platforms.steps[] | select(.id == "proof")."continue-on-error" == true' "$worker"
+    check '.jobs.select-platforms.steps[] | select(.id == "proof").with.kind == "'"$kind"'-ci"' "$worker"
+    check '.jobs.select-platforms.steps[] | select(.id == "proof").with.caller-inputs == "${{ inputs.caller-inputs }}"' "$worker"
+    # Recording is apart from the required check, which must not depend on it.
+    check '.jobs.record-macos-proof.needs == "platforms"' "$public"
+    check '.jobs.record-macos-proof.if == "inputs.macos-on-main == '"'when-changed'"' && github.event_name == '"'pull_request'"' && github.event.pull_request.head.repo.full_name == github.repository"' "$public"
+    check '.jobs.record-macos-proof."continue-on-error" == true' "$public"
+    check '.jobs.record-macos-proof.steps[0]."continue-on-error" == true' "$public"
+    check '.jobs.record-macos-proof.steps[0].with.kind == "'"$kind"'-ci"' "$public"
+    check '.jobs.record-macos-proof.steps[0].with.caller-inputs == "${{ toJSON(inputs) }}"' "$public"
+    check '[.jobs.required.steps[] | select(has("uses"))] | length == 0' "$public"
+    check '.jobs.required.needs | contains(["record-macos-proof"]) | not' "$public"
+  done
+  check '.outputs.matrix.value == "${{ steps.filter.outputs.matrix }}"' ../actions/macos-proof/action.yml
+  check '.runs.steps[] | select(.id == "filter").run | (contains("proof.sh\" filter") and contains("matrix=%s"))' ../actions/macos-proof/action.yml
+  check '.runs.steps[-1].with.name == "${{ steps.name.outputs.name }}"' ../actions/record-macos-proof/action.yml
   check '.on.workflow_call.inputs.termux-cores.default == 2' shell-ci.yml
   check '.on.workflow_call.inputs.termux-cores.required == false' shell-ci.yml
   check '.on.workflow_call.inputs.termux-cores.type == "number"' shell-ci.yml
@@ -1340,7 +1367,7 @@ contracts() {
   check '.on.workflow_call.inputs.test-shards.default == ""' rust-ci.yml
   check '.jobs.platforms.with.test-shards == "${{ inputs.test-shards }}"' rust-ci.yml
   check '.on.workflow_call.inputs.test-shards.default == ""' _rust-platforms.yml
-  check '.jobs.select-platforms.outputs.matrix == "${{ steps.shards.outputs.matrix }}"' _rust-platforms.yml
+  check '.jobs.select-platforms.outputs.matrix == "${{ steps.proof.outputs.matrix || steps.shards.outputs.matrix }}"' _rust-platforms.yml
   check '.jobs.platform.name == "${{ matrix.shard && format('"'"'{0} / {1}'"'"', matrix.name, matrix.shard) || matrix.name }}"' _rust-platforms.yml
   check '.jobs.platform.steps[] | select(.name == "Run Rust tests").env.TEST_COMMAND == "${{ matrix.shard && matrix['"'"'shard-command'"'"'] || inputs.test-command }}"' _rust-platforms.yml
   check '.on.workflow_call.inputs.termux-profiles.default == "runtime"' rust-ci.yml

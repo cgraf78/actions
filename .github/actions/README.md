@@ -6,6 +6,8 @@ this repo and by other `cgraf78` repositories.
 ## Actions
 
 - `platform-matrix` emits the shared OS/container matrix.
+- `macos-proof` drops the macOS rows of a default-branch push whose files a pull
+  request run already proved, and `record-macos-proof` records such a run.
 - `android-rust-toolchain` configures the runner-provided Android NDK for Rust
   aarch64 and x86_64 cross-builds.
 - `shell-ci-prereqs` installs shell test dependencies by profile and setup mode.

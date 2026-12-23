@@ -1,0 +1,39 @@
+name: Record macOS proof
+description: Record that a pull request run passed on macOS, for the macos-proof action to find.
+
+# Apart from macos-proof because the runner downloads every action a job
+# names before its first step, needed or not.
+
+inputs:
+  kind:
+    description: Name of the public reusable workflow whose macOS jobs passed.
+    required: true
+  caller-inputs:
+    description: All inputs of that workflow as JSON, exactly as macos-proof gets them.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Name the record
+      id: name
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PROOF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PROOF_INPUTS: ${{ inputs.caller-inputs }}
+        PROOF_KIND: ${{ inputs.kind }}
+      # The name is the whole record. The file only satisfies the upload.
+      run: |
+        name=$("$GITHUB_ACTION_PATH/../macos-proof/proof.sh" name)
+        printf '%s\n' "$name" >"$RUNNER_TEMP/macos-proof.txt"
+        printf 'name=%s\n' "$name" >>"$GITHUB_OUTPUT"
+
+    - name: Upload the record
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.name.outputs.name }}
+        path: ${{ runner.temp }}/macos-proof.txt
+        # A rerun of the same pull request run records the same files again.
+        overwrite: true
+        retention-days: 3
