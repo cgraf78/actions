@@ -40,9 +40,9 @@ and every literal ref, and shell CI's `shellcheck-inventory` owns the typed
 ShellCheck inventory. Each overlay keeps its own workflow-shape assertions.
 
 `capability_dot_release_install` reads `DOT_TEST_DOT_RELEASE_TAG` (default
-`latest`, resolved once through the authenticated REST endpoint when a
-credential and `jq` are available, otherwise the anonymous
-`releases/latest` redirect; a denied API lookup falls back to anonymous) and
+`latest`, resolved once through the anonymous `releases/latest` redirect,
+which costs no API request; when GitHub refuses it and a credential and `jq`
+are available, through the authenticated REST endpoint) and
 `DOT_TEST_DOT_RELEASE_REPO` (default `cgraf78/dot`). Capability CI floats to
 the newest release because the matrix images carry no Rust toolchain to build
 Dot from source; an explicit tag still selects that exact release.
@@ -57,7 +57,8 @@ the worker read access, and call
 `capability_dot_release_extract ARCHIVE DEST` in the worker.
 `capability_dot_release_verify_checksum ARCHIVE SIDECAR` verifies the exact
 archive basename using one matching GNU-format checksum record.
-Archive and checksum transfers can use `GH_TOKEN` or `GITHUB_TOKEN`.
+Archive and checksum transfers use the public URL first and fall back to the API
+with `GH_TOKEN` or `GITHUB_TOKEN`.
 
 ## Adopting
 

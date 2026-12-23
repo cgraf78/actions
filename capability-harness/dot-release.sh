@@ -134,19 +134,51 @@ capability_dot_release_extract() {
   fi
 }
 
-# Print the repository's latest published Dot tag. With a GitHub credential
-# and jq available, resolve through the authenticated REST endpoint: the
-# anonymous web redirect shares GitHub's unauthenticated abuse limits across
-# every parallel matrix job on a runner address and answers 403 under load
-# (dotfiles-nvim scheduled run 51021911711, Fedora job). A repository-scoped
-# workflow token can be denied another repository, so a denied API lookup
-# falls back to the anonymous redirect, exactly like the asset download in
-# github-release.sh; transport and server failures keep their own status.
+# Print the tag that the public "latest release" page redirects to.
+#
+# Args: $1 = repository's releases URL, $2.. = curl retry options
+_capability_dot_release_redirect_tag() {
+  local releases=$1 response effective tag status=0
+  shift
+  response=$(curl -q -fsSIL -o /dev/null -w '%{http_code} %{url_effective}' \
+    --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 \
+    "$@" "$releases/latest") || status=$?
+  # Curl can report success when Retry-After exceeds the retry window even
+  # though the final response was an HTTP error.
+  case "$status:$response" in
+    0:2[0-9][0-9]\ *) effective=${response#* } ;;
+    *)
+      printf 'could not resolve the latest Dot release at %s (curl exit %s, HTTP %s)\n' \
+        "$releases" "$status" "${response%% *}" >&2
+      return 1
+      ;;
+  esac
+  [[ $effective != "$releases" ]] || {
+    echo "Dot repository has no releases yet: $releases" >&2
+    return 1
+  }
+  tag=${effective#"$releases/tag/"}
+  [[ $effective == "$releases/tag/"* && $tag =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$ ]] || {
+    echo "unexpected latest-release redirect: $effective" >&2
+    return 1
+  }
+  printf '%s\n' "$tag"
+}
+
+# Print the repository's latest published Dot tag. The public redirect comes
+# first because it costs no API request; github-release.sh explains why. The
+# redirect shares GitHub's unauthenticated abuse limits across every parallel
+# matrix job on a runner address and answers 403 under load (dotfiles-nvim
+# scheduled run 51021911711, Fedora job), so with a GitHub credential and jq one
+# failure moves on to the authenticated REST endpoint. A repository-scoped
+# workflow token can be denied another repository, and only then is the redirect
+# tried again, now with retries; transport and server failures keep their own
+# status.
 capability_dot_release_latest_tag() (
   # A subshell, so set +x cannot leak the credential into an xtrace log or
   # mutate the caller's shell options.
   set +x
-  local repo=${1:-} releases response effective tag status=0 token http body
+  local repo=${1:-} releases response tag status=0 token http body
   [[ -n $repo ]] || {
     echo 'Dot latest-tag lookup is missing the repository' >&2
     return 1
@@ -160,6 +192,8 @@ capability_dot_release_latest_tag() (
     *[!a-zA-Z0-9_.-]*) token= ;;
   esac
   if [[ -n $token ]] && command -v jq >/dev/null 2>&1; then
+    _capability_dot_release_redirect_tag "$releases" --retry 0 2>/dev/null &&
+      return 0
     # Authorization goes to curl through stdin, never argv or a file, and
     # -q keeps a host curlrc from changing the request. Retry bounds match
     # github-release.sh, and like there curl's own growing delay applies.
@@ -196,30 +230,8 @@ capability_dot_release_latest_tag() (
     esac
     status=0
   fi
-  response=$(curl -q -fsSIL -o /dev/null -w '%{http_code} %{url_effective}' \
-    --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 \
-    --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors \
-    "$releases/latest") || status=$?
-  # Curl can report success when Retry-After exceeds the retry window even
-  # though the final response was an HTTP error.
-  case "$status:$response" in
-    0:2[0-9][0-9]\ *) effective=${response#* } ;;
-    *)
-      printf 'could not resolve the latest Dot release for %s (curl exit %s, HTTP %s)\n' \
-        "$repo" "$status" "${response%% *}" >&2
-      return 1
-      ;;
-  esac
-  [[ $effective != "$releases" ]] || {
-    echo "Dot repository has no releases yet: $repo" >&2
-    return 1
-  }
-  tag=${effective#"$releases/tag/"}
-  [[ $effective == "$releases/tag/"* && $tag =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$ ]] || {
-    echo "unexpected latest-release redirect: $effective" >&2
-    return 1
-  }
-  printf '%s\n' "$tag"
+  _capability_dot_release_redirect_tag "$releases" \
+    --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors
 )
 
 # Download and verify a requested release into an empty DEST. Print its

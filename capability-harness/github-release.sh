@@ -45,7 +45,13 @@ _github_release_api_denied() {
 
 # Download an asset to the selected pathname. Callers supply their own curl
 # time and retry limits and validate the resulting checksum before use.
-# Public callers without credentials or a JSON parser retain the web URL.
+#
+# The public URL comes first, also with a credential: it costs nothing, while
+# the API path takes two requests of the 1000 an hour that all jobs of one
+# repository share. GitHub sometimes refuses anonymous downloads from a busy
+# runner address, so one refusal moves on to the API at once instead of retrying.
+# Without a credential or a JSON parser the public URL is the only path, with
+# the caller's retries.
 github_release_download() (
   set +x
   [ "$#" -ge 4 ] || return 2
@@ -80,7 +86,19 @@ github_release_download() (
   trap 'exit 143' TERM
   _github_release_temp=$_github_release_stage/asset
 
+  _github_release_asset=$(_github_release_encode "$_github_release_name") || return
+  _github_release_public=https://github.com/$_github_release_repo/releases/download/$_github_release_tag/$_github_release_asset
+
   if [ -n "$_github_release_token" ] && command -v jq >/dev/null 2>&1; then
+    if _github_release_http=$(_github_release_curl "$@" --retry 0 \
+      --output "$_github_release_temp" "$_github_release_public" 2>/dev/null); then
+      mv -f -- "$_github_release_temp" "$_github_release_dest"
+      return
+    else
+      _github_release_status=$?
+    fi
+    printf 'Public download of %s failed (curl exit %s, HTTP %s); using the GitHub release API\n' \
+      "$_github_release_name" "$_github_release_status" "$_github_release_http" >&2
     _github_release_base=https://api.github.com/repos/$_github_release_repo/releases
     # No --retry-delay: curl then doubles its wait from one second, so the
     # lookup outlasts a short GitHub outage instead of failing the job.
@@ -126,9 +144,7 @@ github_release_download() (
       "$_github_release_name" "$_github_release_http" >&2
   fi
 
-  _github_release_asset=$(_github_release_encode "$_github_release_name") || return
   _github_release_curl "$@" --output "$_github_release_temp" \
-    "https://github.com/$_github_release_repo/releases/download/$_github_release_tag/$_github_release_asset" >/dev/null ||
-    return
+    "$_github_release_public" >/dev/null || return
   mv -f -- "$_github_release_temp" "$_github_release_dest"
 )
