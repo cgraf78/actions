@@ -426,6 +426,11 @@ def check_case(label, verify, succeeds, *, lock_file="mise.lock"):
             "HOME": scratch,
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": "/dev/null",
+            # A commit starts maintenance that outlives it and could still
+            # write while the scratch directory is removed.
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "maintenance.auto",
+            "GIT_CONFIG_VALUE_0": "false",
             "RUNNER_TEMP": scratch,
             "GITHUB_WORKSPACE": str(repo),
             "GITHUB_OUTPUT": str(root / "outputs"),

@@ -238,6 +238,68 @@ python3 "$root/test/package-step-test.py" "$root" "$tmp"
 
 sleep() { :; }
 
+# An install that stalls on a crawling mirror switches too, after the same
+# dpkg repair as any other retry, and without repeating the index update.
+# shellcheck disable=SC2034 # Read by the sourced package manager.
+SUDO=
+bounded() {
+  printf '%s | %s\n' "$(<"$APT_MIRROR_LIST")" "$*" >>"$tmp/bounded.calls"
+  # shellcheck disable=SC2034
+  _pkg_deadline=
+  case "$*" in *dpkg*) return 0 ;; esac
+  grep -Fq azure. "$APT_MIRROR_LIST" || return 0
+  # shellcheck disable=SC2034
+  _pkg_deadline=deadline
+  return 124
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'http://azure.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+retry_pkg apt-get install -y zsh >"$tmp/install-failover.out" 2>"$tmp/install-failover.err"
+[[ $(<"$tmp/bounded.calls") == 'http://azure.archive.ubuntu.com/ubuntu | apt-get install -y zsh
+https://archive.ubuntu.com/ubuntu | env DEBIAN_FRONTEND=noninteractive dpkg --configure -a
+https://archive.ubuntu.com/ubuntu | apt-get install -y zsh' ]]
+[[ $(grep -c 'failing over to' "$tmp/install-failover.err") -eq 1 ]]
+
+# An install that fails for its own reasons keeps its mirror.
+bounded() {
+  printf '%s\n' "$*" >>"$tmp/bounded.calls"
+  # shellcheck disable=SC2034
+  _pkg_deadline=
+  return 100
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'http://azure.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if retry_pkg apt-get install -y absent >/dev/null 2>"$tmp/install-broken.err"; then
+  echo 'package-manager-test: broken install unexpectedly passed' >&2
+  exit 1
+fi
+[[ $(<"$APT_MIRROR_LIST") == http://azure.archive.ubuntu.com/ubuntu ]]
+if grep -Eq 'failing over to|infra-stall' "$tmp/install-broken.err"; then
+  echo 'package-manager-test: a broken install counts as a stall' >&2
+  exit 1
+fi
+
+# After a switch the old mirror's indexes may name a version the new one does
+# not have. The job must still end as a stall, which reruns it.
+bounded() {
+  printf '%s\n' "$*" >>"$tmp/bounded.calls"
+  # shellcheck disable=SC2034
+  _pkg_deadline=
+  case "$*" in *dpkg*) return 0 ;; esac
+  grep -Fq azure. "$APT_MIRROR_LIST" || return 100
+  # shellcheck disable=SC2034
+  _pkg_deadline=deadline
+  return 124
+}
+: >"$tmp/bounded.calls"
+printf '%s\n' 'http://azure.archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
+if retry_pkg apt-get install -y zsh >/dev/null 2>"$tmp/install-moved.err"; then
+  echo 'package-manager-test: install without its version unexpectedly passed' >&2
+  exit 1
+fi
+grep -Fxq "$PACKAGE_COMMAND_STALL_MARKER" "$tmp/install-moved.err"
+[[ $(grep -c 'apt-get install' "$tmp/bounded.calls") -eq 3 ]]
+
 # Log invocations so retry-path behavior (including dpkg recovery) can be
 # asserted without touching the real package manager.
 bounded() {
@@ -503,8 +565,8 @@ if grep -Fq 'failing over to' "$tmp/no-failover.err"; then
   exit 1
 fi
 
-# A stalled install never fails over: the guard is update-only. The
-# mirrorlist stays on the archive and the stall marker is printed.
+# An install that stalls on every mirror tries one mirror per attempt, gets no
+# extra attempt, and ends with the stall marker.
 bounded() {
   printf '%s\n' "$*" >>"$tmp/bounded.calls"
   # shellcheck disable=SC2034
@@ -513,19 +575,16 @@ bounded() {
 }
 : >"$tmp/bounded.calls"
 printf '%s\n' 'https://archive.ubuntu.com/ubuntu' >"$APT_MIRROR_LIST"
-if retry_pkg apt-get install -y bash >"$tmp/no-failover-install.out" 2>"$tmp/no-failover-install.err"; then
+if retry_pkg apt-get install -y bash >"$tmp/failover-install.out" 2>"$tmp/failover-install.err"; then
   echo 'package-manager-test: stalled install unexpectedly passed' >&2
   exit 1
 else
   status=$?
 fi
 [[ $status -eq 124 ]]
-[[ $(<"$APT_MIRROR_LIST") == https://archive.ubuntu.com/ubuntu ]]
+[[ $(<"$APT_MIRROR_LIST") == https://us.archive.ubuntu.com/ubuntu ]]
 [[ $(grep -c 'apt-get install' "$tmp/bounded.calls") -eq 3 ]]
-grep -Fxq "$PACKAGE_COMMAND_STALL_MARKER" "$tmp/no-failover-install.err"
-if grep -Fq 'failing over to' "$tmp/no-failover-install.err"; then
-  echo 'package-manager-test: install failure failed over' >&2
-  exit 1
-fi
+grep -Fxq "$PACKAGE_COMMAND_STALL_MARKER" "$tmp/failover-install.err"
+[[ $(grep -c 'failing over to' "$tmp/failover-install.err") -eq 1 ]]
 
 printf 'package-manager-test: ok\n'
