@@ -435,10 +435,11 @@ retry count, up to 600 seconds and 10 retries. The action also caps the retry
 start window to bound server-supplied backoff. It publishes the archive only after the pinned digest
 matches. It requires curl, standard shell tools and `sha256sum` or `shasum`.
 
-The download and shell prerequisite composites use the read-only workflow
-token with the GitHub release API when jq is available. GitHub access denial,
-an unavailable token, or an unavailable parser uses the public asset URL.
-Both paths retain the same asset and checksum pin.
+The download and shell prerequisite composites use the public asset URL first,
+because all jobs of a repository share 1000 GitHub API requests an hour. When
+GitHub refuses the public download, they use the read-only workflow token with
+the GitHub release API, which needs jq. Both paths retain the same asset and
+checksum pin.
 
 ### Concurrency Scope
 

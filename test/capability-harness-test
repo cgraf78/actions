@@ -100,6 +100,12 @@ fail() {
         ;;
       "$case_url")
         [[ -z $config ]] || return 95
+        # GitHub refuses this runner address until the API answered, or not.
+        if [[ -n ${MOCK_PUBLIC_REFUSALS:-} ]] &&
+          (($(grep -cxF -- "$case_url" "$log") <= MOCK_PUBLIC_REFUSALS)); then
+          printf 403
+          return 22
+        fi
         if [[ ${MOCK_PUBLIC_STATUS:-200} != 200 ]]; then
           printf '%s' "$MOCK_PUBLIC_STATUS"
           return "${MOCK_CURL_EXIT:-22}"
@@ -111,10 +117,18 @@ fail() {
   }
 
   run_download() {
+    : >"$log"
     github_release_download owner/project v1 'file+name.tar' "$download" \
       --connect-timeout 1 --max-time 2 --retry 0
   }
 
+  # The API quota is shared by every job of a repository, so a credential must
+  # not cost any of it while the public download works.
+  GH_TOKEN=$fake_token run_download
+  [[ $(cat "$download") == public && $(cat "$log") == "$case_url" ]] ||
+    fail "a working public download still used the REST API"
+
+  export MOCK_PUBLIC_REFUSALS=1
   diagnostics=$(
     export GH_TOKEN=$fake_token GITHUB_TOKEN=other-fixture-token
     {
@@ -124,8 +138,12 @@ fail() {
   )
   [[ $diagnostics != *"$fake_token"* && $(cat "$download") == verified ]] ||
     fail "authenticated transfer leaked credentials or returned unexpected bytes"
-  [[ $(tail -n 1 "$log") == https://api.github.com/repos/owner/project/releases/assets/81 ]] ||
-    fail "authenticated transfer did not request the REST asset"
+  [[ $diagnostics == *'Public download of file+name.tar failed (curl exit 22, HTTP 403)'* ]] ||
+    fail "a refused public download was not reported"
+  [[ $(cat "$log") == "$case_url
+https://api.github.com/repos/owner/project/releases/tags/v1
+https://api.github.com/repos/owner/project/releases/assets/81" ]] ||
+    fail "a refused public download did not go to the REST asset at once"
 
   # A fixed one-second delay gave up during outages of a few seconds.
   lookup=$(grep -F '/releases/tags/v1' "$log.args")
@@ -141,16 +159,15 @@ fail() {
   [[ $(cat "$download") == public && $(tail -n 1 "$log") == "$case_url" ]] ||
     fail "denied REST asset download did not fall back to the public asset"
 
-  : >"$log"
+  unset MOCK_PUBLIC_REFUSALS
   GITHUB_TOKEN='invalid config token' run_download
   [[ $(cat "$log") == "$case_url" ]] || fail "invalid token entered the REST API request"
 
-  : >"$log"
   run_download
   [[ $(cat "$log") == "$case_url" ]] || fail "anonymous transfer used the REST API"
 
-  : >"$log"
   rc=0
+  export MOCK_PUBLIC_REFUSALS=1
   GH_TOKEN=$fake_token MOCK_ASSET_STATUS=503 run_download || rc=$?
   [[ $rc == 22 && $(tail -n 1 "$log") == https://api.github.com/repos/owner/project/releases/assets/81 ]] ||
     fail "exhausted transport failure was hidden by a public download"
@@ -160,6 +177,7 @@ fail() {
   rc=0
   GH_TOKEN=$fake_token MOCK_ASSET_STATUS=429 MOCK_CURL_EXIT=0 run_download || rc=$?
   [[ $rc == 22 ]] || fail "transport trusted curl exit zero over the REST response code"
+  unset MOCK_PUBLIC_REFUSALS
   rc=0
   MOCK_PUBLIC_STATUS=503 MOCK_CURL_EXIT=0 run_download || rc=$?
   [[ $rc == 22 ]] || fail "transport trusted curl exit zero over the public response code"
@@ -297,7 +315,7 @@ stub_bin="$tmp/stub-bin"
 assets="$tmp/assets"
 mkdir -p "$stub_bin" "$assets"
 # Resolve real tools first so the stubs below can shadow only curl and uname.
-for tool in bash cat cp mkdir mktemp mv rm ls sed tar gzip sha256sum shasum awk dirname env jq; do
+for tool in bash cat cp grep mkdir mktemp mv rm ls sed tar gzip sha256sum shasum awk dirname env jq; do
   tool_path=$(command -v "$tool" 2>/dev/null) || continue
   ln -s "$tool_path" "$stub_bin/$tool"
 done
@@ -322,6 +340,11 @@ while (($#)); do
   esac
 done
 if [[ $head == true ]]; then
+  if [[ -n ${STUB_REDIRECT_REFUSALS:-} ]] &&
+    (( $(grep -cF 'https://github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG") <= STUB_REDIRECT_REFUSALS )); then
+    printf '403 %s' "$url"
+    exit 22
+  fi
   [[ -n ${STUB_EFFECTIVE:-} ]] || exit 22
   case $write_out in
     '%{http_code} %{url_effective}') printf '%s' "${STUB_HTTP_STATUS:-200} $STUB_EFFECTIVE" ;;
@@ -469,14 +492,24 @@ out=$(STUB_HTTP_STATUS=429 STUB_EFFECTIVE="https://github.com/cgraf78/dot/releas
   fail 'latest-tag lookup accepted HTTP 429 after curl reported success'
 [[ "$out" == *'HTTP 429'* ]] || fail 'latest-tag lookup did not report HTTP 429'
 
-# With a credential and jq, the latest tag resolves through the
-# authenticated REST endpoint instead of the anonymous web redirect, whose
-# shared abuse limits answer 403 under parallel matrix load. The credential
+# The public redirect costs none of the API quota, so it comes first. Its shared
+# abuse limits answer 403 under parallel matrix load; with a credential and jq
+# the tag then resolves through the authenticated REST endpoint. The credential
 # travels in curl's stdin config, never argv.
 if command -v jq >/dev/null 2>&1; then
   : >"$STUB_CURL_LOG"
   : >"$STUB_CURL_LOG.config"
   export STUB_API_TAG=$other_tag STUB_EFFECTIVE="https://github.com/cgraf78/dot/releases/tag/$release_tag"
+  got=$(release_with_env GH_TOKEN=test-token-123) ||
+    fail "public latest-tag lookup with a credential failed"
+  [[ "$got" == "$release_tag" ]] ||
+    fail "public latest-tag lookup with a credential returned $got"
+  if grep -F 'api.github.com' "$STUB_CURL_LOG" >/dev/null; then
+    fail "a working public redirect still used the REST endpoint"
+  fi
+
+  : >"$STUB_CURL_LOG"
+  export STUB_REDIRECT_REFUSALS=1
   got=$(release_with_env GH_TOKEN=test-token-123) ||
     fail "authenticated latest-tag lookup failed"
   [[ "$got" == "$other_tag" ]] ||
@@ -488,9 +521,8 @@ if command -v jq >/dev/null 2>&1; then
     grep -F -e '--retry-delay' "$STUB_CURL_LOG" >/dev/null; then
     fail "authenticated latest-tag lookup does not outlast a short outage"
   fi
-  if grep -F 'github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG" >/dev/null; then
-    fail "authenticated latest-tag lookup still used the anonymous redirect"
-  fi
+  [[ $(grep -cF 'https://github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG") == 1 ]] ||
+    fail "a refused redirect was retried before the REST endpoint"
   if grep -F 'test-token-123' "$STUB_CURL_LOG" >/dev/null; then
     fail "latest-tag lookup put the credential in curl argv"
   fi
@@ -498,6 +530,7 @@ if command -v jq >/dev/null 2>&1; then
     fail "latest-tag lookup did not send the credential through curl config"
 
   # The credential must not reach an xtrace log either.
+  : >"$STUB_CURL_LOG"
   # shellcheck disable=SC2016 # The child shell expands its own arguments.
   diagnostics=$(env -u PREFIX PATH="$stub_bin" GH_TOKEN=test-token-123 bash -c \
     'set -euo pipefail; . "$1"; set -x; capability_dot_release_latest_tag cgraf78/dot' \
@@ -510,6 +543,7 @@ if command -v jq >/dev/null 2>&1; then
 
   # A repository-scoped token denied the release repository falls back to
   # the anonymous redirect, like the asset download does.
+  : >"$STUB_CURL_LOG"
   export STUB_API_STATUS=403
   got=$(release_with_env GH_TOKEN=test-token-123 2>/dev/null) ||
     fail "denied API latest-tag lookup did not fall back"
@@ -525,10 +559,9 @@ if command -v jq >/dev/null 2>&1; then
     fail "latest-tag lookup accepted an API server failure"
   [[ "$out" == *'HTTP 500'* ]] ||
     fail "latest-tag lookup did not report the API server failure"
-  if grep -F 'github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG" >/dev/null; then
+  [[ $(grep -cF 'https://github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG") == 1 ]] ||
     fail "API server failure fell back to the anonymous redirect"
-  fi
-  unset STUB_API_STATUS STUB_API_TAG STUB_EFFECTIVE
+  unset STUB_REDIRECT_REFUSALS STUB_API_STATUS STUB_API_TAG STUB_EFFECTIVE
 fi
 
 # A real HTTPS redirect reaches a long Retry-After only at its final URL.
