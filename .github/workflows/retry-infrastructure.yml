@@ -18,7 +18,7 @@ jobs:
       actions: write
       contents: read
     steps:
-      - uses: cgraf78/actions/.github/actions/infra-retry@7b26462b3507bd08ee79aa9cf39c502272dc1d50
+      - uses: cgraf78/actions/.github/actions/infra-retry@b403633595e63032d73de4a6b044a761a9d54ac4
         with:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
