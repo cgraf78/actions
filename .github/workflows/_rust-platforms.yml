@@ -65,7 +65,7 @@ jobs:
         # This action is the shared OS policy used by shell, Rust, and future
         # language-specific CI workflows. Rust owns only the language setup and
         # commands below.
-        uses: cgraf78/actions/.github/actions/platform-matrix@262335833a1b8ec7cbf6bbab88da4517e24e5132
+        uses: cgraf78/actions/.github/actions/platform-matrix@fd767aa0789d269d45255df472b62f226fc730b4
         with:
           matrix-set: ${{ inputs.matrix-set }}
 
@@ -119,7 +119,7 @@ jobs:
     name: ${{ matrix.shard && format('{0} / {1}', matrix.name, matrix.shard) || matrix.name }}
     steps:
       - name: Install OS prerequisites
-        uses: cgraf78/actions/.github/actions/rust-ci-prereqs@262335833a1b8ec7cbf6bbab88da4517e24e5132
+        uses: cgraf78/actions/.github/actions/rust-ci-prereqs@fd767aa0789d269d45255df472b62f226fc730b4
         with:
           matrix-name: ${{ matrix.name }}
 
@@ -128,7 +128,7 @@ jobs:
       # shell-ci instead of making each consumer duplicate an OS matrix.
       - name: Install test prerequisites
         if: inputs.profiles != ''
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@262335833a1b8ec7cbf6bbab88da4517e24e5132
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@fd767aa0789d269d45255df472b62f226fc730b4
         with:
           matrix-name: ${{ matrix.name }}
           profiles: ${{ inputs.profiles }}
@@ -154,7 +154,7 @@ jobs:
         run: git config --global --add safe.directory "$(pwd)"
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@262335833a1b8ec7cbf6bbab88da4517e24e5132
+        uses: cgraf78/actions/.github/actions/rust-toolchain@fd767aa0789d269d45255df472b62f226fc730b4
         with:
           toolchain: ${{ inputs.rust-toolchain }}
 
