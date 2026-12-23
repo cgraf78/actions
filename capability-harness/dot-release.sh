@@ -161,12 +161,13 @@ capability_dot_release_latest_tag() (
   esac
   if [[ -n $token ]] && command -v jq >/dev/null 2>&1; then
     # Authorization goes to curl through stdin, never argv or a file, and
-    # -q keeps a host curlrc from changing the request.
+    # -q keeps a host curlrc from changing the request. Retry bounds match
+    # github-release.sh, and like there curl's own growing delay applies.
     response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
       curl -q -fsS --config - --header 'Accept: application/vnd.github+json' \
         --proto '=https' --proto-redir '=https' \
         --connect-timeout 10 --max-time 30 \
-        --retry 1 --retry-delay 1 --retry-max-time 16 --retry-all-errors \
+        --retry 4 --retry-max-time 60 --retry-all-errors \
         -w '\n%{http_code}' \
         "https://api.github.com/repos/$repo/releases/latest") || status=$?
     http=${response##*$'\n'}

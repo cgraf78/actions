@@ -235,7 +235,8 @@ The action inspects failed leaf-job logs and ignores failed derived
 `Required` and installed-profile `Result` aggregates. It reruns failed jobs
 through GitHub's API when every failed leaf is allowlisted and `run_attempt`
 is exactly `1`. A cancelled, timed-out, or indeterminate sibling blocks the
-rerun. For a network-step deadline, the runner's timeout notice must accompany
+rerun. So does a newer run for the same pull request, or for the same event on
+the same branch, which the rerun would cancel. For a network-step deadline, the runner's timeout notice must accompany
 a failed prerequisite step in the job's structured step results. A failed
 second attempt remains a hard failure.
 
