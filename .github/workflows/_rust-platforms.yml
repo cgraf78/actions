@@ -9,6 +9,16 @@ name: Rust Platforms
 on:
   workflow_call:
     inputs:
+      macos-on-main:
+        description: Whether a push to the default branch repeats macOS. Supported values are always and when-changed.
+        required: false
+        type: string
+        default: always
+      caller-inputs:
+        description: All inputs of the public workflow as JSON. Identifies the call in the macOS proof.
+        required: false
+        type: string
+        default: "{}"
       matrix-set:
         description: Platform matrix to run. Supported values are core and full.
         required: true
@@ -58,7 +68,8 @@ jobs:
   select-platforms:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.shards.outputs.matrix }}
+      # Without a verdict on the proof, every selected platform runs.
+      matrix: ${{ steps.proof.outputs.matrix || steps.shards.outputs.matrix }}
     steps:
       - name: Select platform matrix
         id: platforms
@@ -107,6 +118,21 @@ jobs:
               $platform + {shard: .name, "shard-command": .command}]}' \
             <<<"$PLATFORM_MATRIX")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+      # Pull requests, scheduled runs, and manual runs never come here.
+      - name: Skip macOS if a pull request proved these files
+        id: proof
+        if: >-
+          inputs.macos-on-main == 'when-changed' &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: cgraf78/actions/.github/actions/macos-proof@fd767aa0789d269d45255df472b62f226fc730b4
+        with:
+          kind: rust-ci
+          caller-inputs: ${{ inputs.caller-inputs }}
+          matrix: ${{ steps.shards.outputs.matrix }}
 
   platform:
     needs: select-platforms

@@ -1,0 +1,33 @@
+name: macOS proof
+description: Drop the macOS rows of a default-branch push whose files a pull request run already proved there.
+
+inputs:
+  kind:
+    description: Name of the public reusable workflow whose macOS jobs are meant.
+    required: true
+  caller-inputs:
+    description: All inputs of that workflow as JSON, so two calls in one caller workflow stay apart.
+    required: true
+  matrix:
+    description: Platform matrix to filter.
+    required: true
+
+outputs:
+  matrix:
+    description: The matrix to run.
+    value: ${{ steps.filter.outputs.matrix }}
+
+runs:
+  using: composite
+  steps:
+    - name: Drop macOS rows that are already proved
+      id: filter
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PROOF_INPUTS: ${{ inputs.caller-inputs }}
+        PROOF_KIND: ${{ inputs.kind }}
+        PROOF_MATRIX: ${{ inputs.matrix }}
+      run: |-
+        matrix=$("$GITHUB_ACTION_PATH/proof.sh" filter)
+        printf 'matrix=%s\n' "$matrix" >>"$GITHUB_OUTPUT"

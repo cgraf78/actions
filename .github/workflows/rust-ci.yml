@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: cargo check --locked --all-targets --all-features
+      macos-on-main:
+        description: Whether a push to the default branch repeats macOS. Supported values are always and when-changed, which skips it if a pull request run passed with the same files in the last 24 hours.
+        required: false
+        type: string
+        default: always
       matrix-set:
         description: Platform matrix to run. Supported values are auto, core, and full.
         required: false
@@ -145,6 +150,8 @@ jobs:
     secrets:
       DEPENDENCY_GH_TOKEN: ${{ secrets.DEPENDENCY_GH_TOKEN }}
     with:
+      macos-on-main: ${{ inputs.macos-on-main }}
+      caller-inputs: ${{ toJSON(inputs) }}
       matrix-set: ${{ inputs.matrix-set != 'auto' && inputs.matrix-set || ((github.event_name == 'push' || github.event_name == 'pull_request') && 'core' || 'full') }}
       rust-toolchain: ${{ inputs.rust-toolchain }}
       working-directory: ${{ inputs.working-directory }}
@@ -519,3 +526,24 @@ jobs:
           fi
           test "$ANDROID_PACKAGE_RESULT" = success
           test "$TERMUX_RESULT" = success
+
+  # An optimization for the push that follows the merge, so it stays apart from
+  # `Required`: not even a failed download of these actions may turn a pull
+  # request red, and a caller that keeps the default never downloads them.
+  record-macos-proof:
+    name: Record macOS proof
+    needs: platforms
+    if: >-
+      inputs.macos-on-main == 'when-changed' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Record that macOS passed
+        continue-on-error: true
+        uses: cgraf78/actions/.github/actions/record-macos-proof@fd767aa0789d269d45255df472b62f226fc730b4
+        with:
+          kind: rust-ci
+          caller-inputs: ${{ toJSON(inputs) }}

@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# macos-proof-test: when a default-branch push may skip macOS, and when not.
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+proof=$root/.github/actions/macos-proof/proof.sh
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+fail() {
+  printf 'macos-proof-test: %s\n' "$1" >&2
+  [[ ! -s $tmp/err ]] || sed 's/^/  /' "$tmp/err" >&2
+  exit 1
+}
+
+# A GitHub API of files: the path without its query, with slashes as `+`.
+mkdir "$tmp/bin" "$tmp/api"
+cat >"$tmp/bin/curl" <<'SH'
+#!/usr/bin/env bash
+url=${!#}
+printf '%s\n' "$*" >>"$API_LOG"
+[[ " $* " == *" --max-time 10 "* ]] || exit 99
+# An unfiltered list would hold only the newest records.
+[[ $url != */actions/artifacts* || $url == *[?\&]name=macos-passed-v1-* ]] || exit 98
+if [[ ${API_REFUSES_TOKEN:-} == 1 && $* == *Bearer* ]]; then exit 22; fi
+path=${url#https://api.example/}
+path=${path%%\?*}
+file=$API_FILES/${path//\//+}
+[[ -f $file ]] || exit 22
+cat "$file"
+SH
+chmod +x "$tmp/bin/curl"
+export PATH=$tmp/bin:$PATH API_FILES=$tmp/api API_LOG=$tmp/log
+
+merge=$(printf 'a%.0s' {1..40}) head=$(printf 'b%.0s' {1..40}) push=$(printf 'c%.0s' {1..40})
+tree=$(printf '1%.0s' {1..40}) other=$(printf '2%.0s' {1..40})
+commit() { printf '{"tree":{"sha":"%s"}}\n' "$2" >"$tmp/api/repos+o+r+git+commits+$1"; }
+
+export GH_TOKEN=token GITHUB_API_URL=https://api.example GITHUB_SERVER_URL=https://example
+export GITHUB_REPOSITORY=o/r PROOF_KIND=shell-ci
+matrix='{"include":[{"name":"macOS","runner":"macos-latest"},{"name":"Debian","runner":["self","linux"],"container":"debian:stable"},{"name":"Ubuntu","runner":"ubuntu-latest"}]}'
+without='{"include":[{"name":"Debian","runner":["self","linux"],"container":"debian:stable"},{"name":"Ubuntu","runner":"ubuntu-latest"}]}'
+workflow=o/r/.github/workflows/test.yml
+
+pr_name() {
+  GITHUB_SHA=$merge PROOF_HEAD_SHA=$head GITHUB_WORKFLOW_REF=$workflow@refs/pull/7/merge \
+    PROOF_INPUTS=${1:-'{"a":"1","b":true}'} "$proof" name
+}
+push_filter() {
+  GITHUB_SHA=$push GITHUB_WORKFLOW_REF=$workflow@refs/heads/main \
+    PROOF_INPUTS=${1:-'{"a":"1","b":true}'} PROOF_MATRIX=${2:-$matrix} \
+    "$proof" filter 2>"$tmp/err"
+}
+
+# Store the record that the pull request run would have made. Each argument is
+# a jq edit of the artifact (first) or its run (second).
+record() {
+  local artifact=${1:-.} run=${2:-.} name=${3:-}
+  [[ -n $name ]] || name=$(pr_name)
+  jq -n --arg name "$name" '{artifacts: [{
+      name: $name, expired: false, created_at: (now - 3600 | todate),
+      workflow_run: {id: 42, repository_id: 1, head_repository_id: 1}}]}' |
+    jq ".artifacts[0] |= ($artifact)" >"$tmp/api/repos+o+r+actions+artifacts"
+  jq -n '{event: "pull_request", created_at: (now - 7200 | todate), path: ".github/workflows/test.yml",
+      head_repository: {full_name: "o/r"}}' |
+    jq "$run" >"$tmp/api/repos+o+r+actions+runs+42"
+}
+
+expect_skip() {
+  [[ $(push_filter "${@:2}") == "$without" ]] || fail "$1: macOS was not skipped"
+  grep -Fq 'https://example/o/r/actions/runs/42' "$tmp/err" || fail "$1: the notice lacks its proof"
+}
+expect_macos() {
+  local status=0 output
+  output=$(push_filter "${@:2}") || status=$?
+  [[ $status -eq 0 ]] || fail "$1: the lookup failed the job"
+  [[ $output == "${3:-$matrix}" ]] || fail "$1: macOS was skipped"
+}
+
+commit "$merge" "$tree"
+commit "$head" "$tree"
+commit "$push" "$tree"
+
+# The same files, workflow, and inputs match although every commit differs.
+record
+expect_skip 'same files'
+expect_skip 'inputs in another order' '{"b":true,"a":"1"}'
+API_REFUSES_TOKEN=1 expect_skip 'a token without the permission'
+
+# The key follows everything that decided the result.
+base=$(pr_name)
+[[ $base =~ ^macos-passed-v1-[0-9a-f]{64}$ ]] || fail "bad name: $base"
+[[ $(pr_name '{"a":"2","b":true}') != "$base" ]] || fail 'inputs do not change the name'
+[[ $(PROOF_KIND=rust-ci pr_name) != "$base" ]] || fail 'the called workflow does not change the name'
+[[ $(workflow=o/r/.github/workflows/other.yml pr_name) != "$base" ]] ||
+  fail 'the caller workflow does not change the name'
+
+# One changed file is a different tree, so the push runs macOS.
+commit "$push" "$other"
+expect_macos 'different files'
+grep -Fq 'no pull request run' "$tmp/err" || fail 'different files: no reason given'
+commit "$push" "$tree"
+
+# A caller that passes the tested commit to its command still matches, but only
+# while the pull request's head holds the same files as its merge.
+record . . "$(pr_name "{\"command\":\"test $head\"}")"
+expect_skip 'commit in the inputs' "{\"command\":\"test $push\"}"
+commit "$head" "$other"
+record . . "$(pr_name "{\"command\":\"test $head\"}")"
+expect_macos 'pull request behind its base' "{\"command\":\"test $push\"}"
+commit "$head" "$tree"
+
+# A record that is not proof.
+record '.created_at = (now - 86500 | todate)'
+expect_macos 'record older than a day'
+record '.created_at = (now + 7200 | todate)'
+expect_macos 'record from the future'
+record '.expired = true'
+expect_macos 'expired record'
+record '.workflow_run.head_repository_id = 2'
+expect_macos 'record from a fork'
+record '.workflow_run.head_repository_id = null | .workflow_run.repository_id = null'
+expect_macos 'record without repositories'
+record '.workflow_run = null'
+expect_macos 'record without a run'
+record '.name = "macos-passed-v1-other"'
+expect_macos 'record of another name'
+record . '.created_at = (now - 259200 | todate) | .run_attempt = 2'
+expect_macos 'fresh record of an old run whose other jobs were rerun'
+record . 'del(.created_at)'
+expect_macos 'run without a time'
+record . '.event = "push"'
+expect_macos 'record of a push run'
+record . '.head_repository.full_name = "fork/r"'
+expect_macos 'run from a fork'
+record . '.path = ".github/workflows/other.yml"'
+expect_macos 'run of another workflow'
+
+# An API that does not answer, or not with what is expected.
+record
+rm "$tmp/api/repos+o+r+actions+runs+42"
+expect_macos 'unreadable run'
+printf '{"artifacts": []}\n' >"$tmp/api/repos+o+r+actions+artifacts"
+expect_macos 'no record'
+printf 'not json\n' >"$tmp/api/repos+o+r+actions+artifacts"
+expect_macos 'malformed list'
+rm "$tmp/api/repos+o+r+actions+artifacts"
+expect_macos 'unreadable list'
+record
+rm "$tmp/api/repos+o+r+git+commits+$push"
+expect_macos 'unreadable commit'
+printf '{"tree":{"sha":""}}\n' >"$tmp/api/repos+o+r+git+commits+$push"
+expect_macos 'commit without a tree'
+commit "$push" "$tree"
+expect_macos 'malformed inputs' 'not json'
+
+# Nothing to skip, or nothing left to run: no lookup either.
+: >"$tmp/log"
+only='{"include":[{"name":"macOS","runner":"macos-latest"},{"name":"old","runner":"macos-15"}]}'
+expect_macos 'only macOS' '{}' "$only"
+expect_macos 'no macOS' '{}' "$without"
+[[ ! -s $tmp/log ]] || fail 'a matrix without a choice was looked up'
+
+# Shards make several macOS rows. All of them go.
+shards='{"include":[{"name":"macOS","runner":"macos-latest","shard":"a"},{"name":"macOS","runner":"macos-latest","shard":"b"},{"name":"Ubuntu","runner":"ubuntu-latest","shard":"a"}]}'
+[[ $(push_filter '{"a":"1","b":true}' "$shards" | jq -c '[.include[].name]') == '["Ubuntu"]' ]] ||
+  fail 'macOS shards were not all skipped'
+
+# A record without a name must not be uploaded.
+rm "$tmp/api/repos+o+r+git+commits+$merge"
+if pr_name >/dev/null 2>&1; then fail 'an unidentified run got a name'; fi
+
+echo 'macos-proof-test: ok'

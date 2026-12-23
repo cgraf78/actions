@@ -428,6 +428,10 @@ jobs:
         shell: bash
         run: test/checkout-installer-test
 
+      - name: Test when a push may skip macOS
+        shell: bash
+        run: test/macos-proof-test
+
       - name: Test musl build prerequisites
         shell: bash
         run: test/musl-prereqs-test

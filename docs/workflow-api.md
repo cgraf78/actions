@@ -365,6 +365,39 @@ body and gives the caller one explicit boundary for custom behavior.
 Internal worker workflows accept only concrete `core` or `full` because the
 public workflow owns event-policy decisions.
 
+### macOS on the Default Branch
+
+GitHub runs few macOS jobs at once for an account, and a squash merge usually
+puts on the default branch exactly the files that the pull request run tested
+there. `shell-ci.yml` and `rust-ci.yml` accept `macos-on-main`:
+
+| Value          | Behavior                                                                                       |
+| -------------- | ---------------------------------------------------------------------------------------------- |
+| `always`       | Every push runs macOS.                                                                         |
+| `when-changed` | A push to the default branch skips macOS if a pull request run passed there with the same files. |
+
+With `when-changed`, a pull request run whose platform jobs all passed uploads a
+small artifact in its own job, `Record macOS proof`. The artifact's name is a hash
+of the tested files (their Git tree, not the commit), the caller's workflow, the
+called workflow, and its inputs. A later push skips its macOS rows only if it
+finds that name on an artifact of a pull request run of the same workflow, from a
+branch of the same repository, and both the run and the artifact are less than 24
+hours old. A notice in the push's run links to that proof. A problem with the
+record never fails a pull request; the push then just runs macOS.
+
+In every other case the push runs macOS as before: a changed file, workflow, or
+input, no record, an old one, one from a fork, or an API that does not answer.
+Pull requests, scheduled and manual runs, and all other platforms are unaffected,
+and `Required` still reports on every push. Keep a scheduled run that includes
+macOS: it finds what changes outside the repository, such as a new runner image.
+
+The hash cannot see what a test reads beyond the files and inputs. Keep `always`
+if the macOS tests depend on the event, the branch name, the Git history, or a
+secret that pull requests do not get.
+
+If the caller's command names the tested commit, the hash uses that commit's
+files instead, so such a caller can skip too.
+
 ### Dependency Token
 
 Public CI workflows accept optional secret `DEPENDENCY_GH_TOKEN`. Every
@@ -497,6 +530,7 @@ Termnav's real image-paste test.
 | `shellcheck-inventory-path` | `""` | Repository-relative typed inventory for one Ubuntu ShellCheck gate. Empty disables it. |
 | `shellcheck-exclude-codes` | `""` | Validated comma-separated ShellCheck codes excluded from the shared lint invocation. |
 | `matrix-set`          | `auto`   | Platform matrix policy. See [Matrix Sets](#matrix-sets).                           |
+| `macos-on-main`       | `always` | Whether a push to the default branch repeats macOS. See [macOS on the Default Branch](#macos-on-the-default-branch). |
 | `linux-runner`        | `""`     | JSON runner label string or label array for every Linux job; empty retains hosted defaults. |
 | `setup`               | `none`   | Named setup mode. Supported values are `none`, `checkrun`, and `dotfiles`.         |
 | `test-command`        | required | Caller-owned Bash command run on every conventional platform and, by default, Termux. |
@@ -700,6 +734,7 @@ Ubuntu quality gate.
 | `msrv-toolchain`              | `""`                                                                | Optional minimum supported Rust toolchain. Empty disables the MSRV steps.                                           |
 | `msrv-command`                | `cargo check --locked --all-targets --all-features`                 | Command run with the MSRV toolchain after all stable quality steps. Empty disables the check.                       |
 | `matrix-set`                  | `auto`                                                              | Platform matrix policy. See [Matrix Sets](#matrix-sets).                                                            |
+| `macos-on-main`               | `always`                                                            | Whether a push to the default branch repeats macOS. See [macOS on the Default Branch](#macos-on-the-default-branch). |
 | `working-directory`           | `.`                                                                 | Directory where command hooks run.                                                                                  |
 | `setup-command`               | `""`                                                                | Optional caller-owned setup command run before tests and quality commands.                                          |
 | `profiles`                    | `""`                                                                | Comma-separated `shell-ci-prereqs` profiles installed before tests on conventional platform jobs. Not used by Termux. |
