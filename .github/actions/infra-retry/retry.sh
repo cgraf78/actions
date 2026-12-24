@@ -55,9 +55,11 @@ is_retryable_docker_pull() {
   local log=$1
 
   # The runner logs retryable pull attempts as warnings even when setup recovers.
+  # The images are public, so Docker Hub refusing the anonymous login is an
+  # outage or a limit on its side.
   grep -Eq '##\[error\]Docker pull failed with exit code [0-9]+\.?$' "$log" &&
     grep -Eiq \
-      'context deadline exceeded|TLS handshake timeout|i/o timeout|connection reset by peer|unexpected EOF|toomanyrequests|429 Too Many Requests|502 Bad Gateway|503 Service Unavailable|request canceled while waiting for connection' \
+      'context deadline exceeded|TLS handshake timeout|i/o timeout|connection reset by peer|unexpected EOF|toomanyrequests|429 Too Many Requests|502 Bad Gateway|503 Service Unavailable|request canceled while waiting for connection|failed to fetch oauth token: unexpected status from POST request to https://auth\.docker\.io/token: 403 Forbidden' \
       "$log"
 }
 
@@ -216,6 +218,72 @@ is_retryable_release_metadata_failure() {
     /^  failed   / { other = 1 }
 
     END { exit !(lost_connection && update_failed_job && !other) }
+  ' "$log"
+}
+
+is_retryable_github_connection_failure() {
+  local log=$1
+
+  # A step can also die directly on a lost connection to GitHub: a download, a
+  # clone, or the lookup of the newest Dot release. The message names the host
+  # and says that no HTTP reply arrived, so GitHub did not refuse anything.
+  #
+  # Callers test such failures too, and a message alone does not say why the
+  # job failed. Require that it is the last output before the job's final
+  # error, and that the error carries the exit code this failure leads to: a
+  # test that prints the message and then fails for its own reason exits with
+  # another code. Only lines that report the same failure once more may stand
+  # between them: the downloader's own, the shell trace of a test runner with
+  # the same code, and the Termux worker's crash-log dump. A test summary with
+  # failures keeps the job red wherever it stands, because clean-up code may
+  # lose its connection after it. An HTTP status stays red, and so does a
+  # certificate error.
+  awk '
+    # The exit code in the last pair of parentheses or at the end of the line.
+    function exit_code(line) {
+      sub(/^.*exit (code )?/, "", line)
+      return line + 0
+    }
+    BEGIN {
+      host = "([a-z0-9-]+[.])*github(usercontent)?[.]com"
+      lost = "(Could not resolve host: " host "([^a-z0-9.-]|$)|Failed to connect to " host "(:| port )[0-9]+[: ])"
+      git = "fatal: unable to access .https://" host "/[^ ]*: " lost
+    }
+    { sub(/^[0-9T:.-]+Z /, "") }
+
+    # Test runners count their failures in many layouts, often in color.
+    / failed|FAILED|Failed: / {
+      plain = $0
+      gsub(/\033\[[0-9;]*m/, "", plain)
+      if (plain ~ /(^|[^0-9])[1-9][0-9]* failed/ || plain ~ /^Failed: / || plain ~ /^(test result: )?FAILED/)
+        other = 1
+    }
+    # `want` is the exit code of the failure just reported, or 0 for none.
+    # The checkout action marks each failed attempt of Git as an error.
+    $0 ~ "^(##\\[error\\])?" git { want = 128; next }
+    /^##\[error\]/ {
+      if (want && /(failed|completed) with exit code [0-9]+\.?$/ && exit_code($0) == want) {
+        lost_connection = 1
+        want = 0
+      } else other = 1
+      next
+    }
+    $0 ~ "^curl: \\((6|7|28)\\) " lost {
+      want = substr($0, 8) + 0
+      next
+    }
+    /^could not resolve the latest Dot release (for|at) [^ ]+ \(curl exit (6|7|28|35|52|56), HTTP 000\)$/ {
+      want = 1
+      next
+    }
+    want && /^error: failed to download [^ ]+$/ { want = 1; next }
+    want && /^[^ ]+: command failed \(exit [0-9]+\)$/ && exit_code($0) == want { next }
+    /^##\[group\]Android crash log / { in_crash_log = 1 }
+    in_crash_log { if (/^##\[endgroup\]/) in_crash_log = 0; next }
+    /^$/ { next }
+    { want = 0 }
+
+    END { exit !(lost_connection && !other) }
   ' "$log"
 }
 
@@ -399,6 +467,9 @@ main() {
       retryable_leaf=$((retryable_leaf + 1))
     elif is_retryable_release_metadata_failure "$log"; then
       notice "allowlisted release metadata network failure: $name"
+      retryable_leaf=$((retryable_leaf + 1))
+    elif is_retryable_github_connection_failure "$log"; then
+      notice "allowlisted lost connection to GitHub: $name"
       retryable_leaf=$((retryable_leaf + 1))
     elif is_retryable_runner_shutdown "$log"; then
       notice "allowlisted runner shutdown: $name"

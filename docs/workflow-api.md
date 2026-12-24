@@ -200,7 +200,7 @@ repository Actions secrets. See GitHub's
 The `infra-retry` composite action lets a caller smooth over a small allowlist
 of failures caused before repository code runs. It recognizes GitHub runner
 job-container pulls that exhausted the runner's own retries due to transient
-registry transport failures, pinned ShellCheck archive downloads that
+registry transport failures or because Docker Hub refused the anonymous login, pinned ShellCheck archive downloads that
 exhausted curl's retries before repository inventory began, and the
 `infra-stall:` markers this repository's own supervisors print when a bounded
 step gives up: package commands that hit their deadline, Android SDK package
@@ -208,12 +208,26 @@ installs that exhausted their attempts, and Termux emulator setup (package
 service, APK install, bootstrap) that never became ready. It also retries a
 job whose hosted runner GitHub shut down mid-job, recognized only by the
 runner's own `##[error]The runner has received a shutdown signal.`
-annotation, so it can apply after repository code started. The other failure
-it accepts from a caller's own command is a `dot update` that failed only
-because Shdeps lost its connection while it read a dependency's releases: every
-failed row must read `release metadata fetch failed` with a connection-level
-curl exit, and nothing but that update may have failed the job. A row that
-names an HTTP status, or no cause, stays red. The action does not retry
+annotation, so it can apply after repository code started.
+
+It accepts two failures from a caller's own command. In the first, the command
+lost its connection to GitHub: curl, Git, or the lookup of the newest Dot
+release says that a GitHub host was not resolved or not reached. This must be
+the last output before the job's final error, and that error must carry the exit
+code the failure leads to. Between them only a report of the same failure may
+stand: a failed download's own line, a shell trace with the same exit code, or
+the Termux worker's crash log. Any other output, a test summary with failures, an
+HTTP status, a certificate error, or another host keeps the job red. One case
+cannot be told apart from the log: a check that prints such a message on purpose
+and then fails without a word and with the same exit code. It costs one rerun.
+
+The second is a `dot update` that failed only because Shdeps lost its connection
+while it read a dependency's releases: every failed row must read `release
+metadata fetch failed` with a connection-level curl exit, and nothing but that
+update may have failed the job. A row that names an HTTP status, or no cause,
+stays red.
+
+The action does not retry
 ShellCheck findings, tests, builds, package-manager dependency or conflict
 errors, authentication failures, or mixed infrastructure/application
 failures.

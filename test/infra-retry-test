@@ -228,6 +228,22 @@ expect_retry pull-empty-list left "$pull_run" '{"workflow_runs":[]}'
 expect_retry pull-deleted-fork left \
   "${pull_run/'{"id":5}'/null}" "{\"workflow_runs\":[$own_run]}"
 
+# Docker Hub can also refuse the anonymous login for a public image. A login
+# that names an unknown account or image does not read like this.
+mkdir "$tmp/docker-login-logs"
+for docker_status in '403 Forbidden:retry' '401 Unauthorized:red'; do
+  cat >"$tmp/docker-login-logs/11.log" <<EOF
+##[command]/usr/bin/docker pull debian:stable
+Error response from daemon: unknown: failed to authorize: failed to fetch oauth token: unexpected status from POST request to https://auth.docker.io/token: ${docker_status%:*}
+##[error]Docker pull failed with exit code 1
+EOF
+  run_case "docker-login-${docker_status%% *}" "$tmp/infra-jobs.json" "$tmp/docker-login-logs"
+  got=red
+  ! grep -Fq 'rerun-failed-jobs' "$tmp/docker-login-${docker_status%% *}/gh-calls" || got=retry
+  [[ $got == "${docker_status#*:}" ]] ||
+    fail "Docker login answered with ${docker_status%:*}: $got"
+done
+
 # A runner warning can describe an early pull attempt that later worked. It
 # must not cover up a repository failure once the container has started.
 mkdir "$tmp/recovered-docker-logs"
@@ -968,6 +984,119 @@ expect_metadata_red metadata-later-error \
 expect_metadata_red metadata-other-exit \
   "$metadata_lost" "$metadata_stage" "$metadata_done" \
   "##[error]The process '/usr/bin/sh' failed with exit code 124"
+
+# A step that dies on a lost connection to GitHub itself.
+expect_connection_retry() {
+  local name=$1
+  run_metadata_case "$@"
+  grep -Fq 'rerun-failed-jobs' "$tmp/$name/gh-calls" ||
+    fail "$name was not rerun"
+  grep -Fq 'allowlisted lost connection to GitHub' "$tmp/$name/stdout" ||
+    fail "$name retry decision was not reported"
+}
+
+plain_exit='##[error]Process completed with exit code 1.'
+no_dot='could not resolve the latest Dot release for example/dot'
+refused='curl: (7) Failed to connect to api.github.com:443 after 0 ms: Could not connect to server'
+unresolved='curl: (6) Could not resolve host: github.com'
+clone="fatal: unable to access 'https://github.com/example/tool.git/'"
+
+expect_connection_retry connection-dot-release \
+  'workflow-test: contract is complete' "$refused" "$refused" \
+  "$no_dot (curl exit 7, HTTP 000)" \
+  '##[group]Android crash log (host script exit 1)' \
+  'F libc    : an unrelated Android service crashed' '##[endgroup]' \
+  "$metadata_exit" '##[group]Terminate Emulator' '##[endgroup]'
+expect_connection_retry connection-download \
+  "$unresolved" 'error: failed to download tool-1.tar.gz.sha256' "$plain_exit"
+expect_connection_retry connection-old-curl \
+  'curl: (7) Failed to connect to github.com port 443: Connection refused' \
+  "${plain_exit/1./7.}"
+expect_connection_retry connection-curl-timeout \
+  'curl: (28) Failed to connect to github.com port 443 after 10001 ms: Timeout was reached' \
+  "${plain_exit/1./28.}"
+expect_connection_retry connection-asset-host \
+  'curl: (6) Could not resolve host: release-assets.githubusercontent.com' \
+  "${plain_exit/1./6.}"
+expect_connection_retry connection-clone \
+  "$clone: Could not resolve host: github.com" \
+  'test/run:test/run:61: command failed (exit 128)' \
+  "##[error]The process '/usr/bin/sh' failed with exit code 128"
+
+# The checkout action marks every attempt as an error and tries three times.
+expect_connection_retry connection-checkout \
+  "##[error]$clone: Could not resolve host: github.com" \
+  "The process '/usr/bin/git' failed with exit code 128" \
+  'Waiting 14 seconds before trying again' \
+  "##[error]$clone: Failed to connect to github.com port 443 after 3 ms: Could not connect to server" \
+  "##[error]The process '/usr/bin/git' failed with exit code 128"
+# Every connection-level exit of the Dot release lookup, in both wordings.
+for code in 6 7 28 35 52 56; do
+  expect_connection_retry "connection-dot-release-$code" \
+    "could not resolve the latest Dot release at example/dot (curl exit $code, HTTP 000)" \
+    '' "$plain_exit"
+done
+
+# GitHub answered, or the setup is wrong.
+expect_metadata_red connection-http-status \
+  "$no_dot (curl exit 22, HTTP 403)" "$plain_exit"
+expect_metadata_red connection-late-status \
+  "$no_dot (curl exit 56, HTTP 200)" "$plain_exit"
+expect_metadata_red connection-certificate \
+  "$no_dot (curl exit 60, HTTP 000)" "$plain_exit"
+expect_metadata_red connection-clone-status \
+  "$clone: The requested URL returned error: 403" "$plain_exit"
+# Another host, also one that only looks like GitHub.
+expect_metadata_red connection-other-host \
+  'curl: (6) Could not resolve host: example.com' "${plain_exit/1./6.}"
+expect_metadata_red connection-lookalike-host \
+  'curl: (6) Could not resolve host: notgithub.com' "${plain_exit/1./6.}"
+expect_metadata_red connection-longer-host \
+  'curl: (6) Could not resolve host: github.com.example.test' "${plain_exit/1./6.}"
+expect_metadata_red connection-clone-other-host \
+  "fatal: unable to access 'https://example.com/tool.git/': Could not resolve host: github.com" \
+  "${plain_exit/1./128.}"
+# A test printed the message, or the job recovered and then failed otherwise.
+expect_metadata_red connection-quoted \
+  "  expected: $unresolved" "${plain_exit/1./6.}"
+expect_metadata_red connection-other-output \
+  "$unresolved" 'running the next test' "${plain_exit/1./6.}"
+expect_metadata_red connection-crash-log-only \
+  "$unresolved" 'running the next test' \
+  '##[group]Android crash log (host script exit 6)' '##[endgroup]' "${plain_exit/1./6.}"
+expect_metadata_red connection-earlier-error \
+  'a check failed' "$plain_exit" "$unresolved" "${plain_exit/1./6.}"
+expect_metadata_red connection-later-error \
+  "$unresolved" "${plain_exit/1./6.}" 'Uploading the report' "$plain_exit"
+# A test accepted the message without a word and then failed on its own: the
+# exit code is not the one that the lost connection leads to.
+expect_metadata_red connection-silent-failure "$unresolved" "$plain_exit"
+expect_metadata_red connection-silent-failure-trace \
+  "$unresolved" 'test/run:test/run:88: command failed (exit 1)' "$plain_exit"
+expect_metadata_red connection-other-trace \
+  "$unresolved" 'test/run:test/run:88: command failed (exit 1)' "${plain_exit/1./6.}"
+expect_metadata_red connection-other-wording \
+  "$unresolved" '##[error]The check ended with exit 6'
+expect_metadata_red connection-hang \
+  "$unresolved" "##[error]The process '/usr/bin/sh' failed with exit code 124"
+expect_metadata_red connection-other-error \
+  "$no_dot (curl exit 7, HTTP 000)" '##[error]The operation was canceled.'
+# Clean-up code lost its connection after the tests had failed. Each runner has
+# its own summary.
+summaries=0
+for summary in 'Results: 230 passed, 1 failed' \
+  $'Results: 230 passed, \e[31m1 failed\e[0m' \
+  '✗ Suites: 37 passed, 2 skipped, 1 failed (40 total)' \
+  $'\e[38;2;248;81;73mFailed: example-test\e[0m' \
+  'test result: FAILED. 229 passed; 1 failed; 0 ignored' \
+  'FAILED (errors=1)' '=== 1 failed, 230 passed in 3.21s ==='; do
+  summaries=$((summaries + 1))
+  expect_metadata_red "connection-after-test-failure-$summaries" \
+    "$summary" "$no_dot (curl exit 7, HTTP 000)" "$plain_exit"
+done
+# A summary without failures does not stand in the way.
+expect_connection_retry connection-after-passed-tests \
+  'Results: 230 passed, 0 failed' "$no_dot (curl exit 7, HTTP 000)" "$plain_exit"
 
 # Runner timeouts have no action-owned marker. The bounded allowlist therefore
 # needs both the exact named network bootstrap step and the runner's current
