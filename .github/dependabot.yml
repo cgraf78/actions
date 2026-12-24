@@ -12,9 +12,9 @@ updates:
     ignore:
       - dependency-name: "cgraf78/actions"
 
-  # Raises .github/rust-toolchain.toml, the release of the Rust smoke jobs.
+  # Raises ci/rust-toolchain.toml, the release of the Rust smoke jobs.
   - package-ecosystem: "rust-toolchain"
-    directory: "/.github"
+    directory: "/ci"
     schedule:
       interval: "weekly"
       day: "monday"

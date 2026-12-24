@@ -7,7 +7,7 @@ action=$root/.github/actions/rust-toolchain
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export GITHUB_WORKSPACE=$tmp/caller GITHUB_OUTPUT=$tmp/output
-file=$GITHUB_WORKSPACE/.github/rust-toolchain.toml
+file=$GITHUB_WORKSPACE/ci/rust-toolchain.toml
 mkdir -p "${file%/*}"
 
 fail() {
@@ -36,7 +36,7 @@ expect_refused() {
   cat >"$file"
   if select_toolchain stable; then fail "$1: accepted"; fi
   [[ ! -s $GITHUB_OUTPUT ]] || fail "$1: still named a toolchain"
-  grep -q '^::error file=.github/rust-toolchain.toml::' "$tmp/log" ||
+  grep -q '^::error file=ci/rust-toolchain.toml::' "$tmp/log" ||
     fail "$1: gave no reason"
 }
 
@@ -57,6 +57,14 @@ printf '[toolchain]\nchannel = "1.101.0; id"\n' | expect_refused 'shell text'
 rm -- "$file"
 ln -s "$tmp/absent" "$file"
 if select_toolchain stable; then fail 'link without a target: accepted'; fi
+
+rm -- "$file"
+mkdir "$GITHUB_WORKSPACE/.github"
+printf '[toolchain]\nchannel = "1.101.0"\n' >"$GITHUB_WORKSPACE/.github/rust-toolchain.toml"
+if select_toolchain stable; then fail 'file where Dependabot cannot raise it: accepted'; fi
+grep -q 'move this file to ci/rust-toolchain.toml' "$tmp/log" ||
+  fail 'file where Dependabot cannot raise it: gave no hint'
+expect 'explicit toolchain beside a misplaced file' 1.85 1.85
 
 [[ $(yq -r '.runs.steps[] | select(.uses // "" | test("^dtolnay/")).with.toolchain' \
   "$action/action.yml") == *' steps.select.outputs.toolchain '* ]] ||

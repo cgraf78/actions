@@ -13,9 +13,9 @@ updates:
     ignore:
       - dependency-name: cgraf78/actions
 
-  # Raises .github/rust-toolchain.toml, the release that CI installs as `stable`.
+  # Raises ci/rust-toolchain.toml, the release that CI installs as `stable`.
   - package-ecosystem: rust-toolchain
-    directory: /.github
+    directory: /ci
     schedule:
       interval: weekly
       day: monday

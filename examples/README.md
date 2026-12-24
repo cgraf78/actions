@@ -51,7 +51,7 @@ examples/rust-release.yml          -> .github/workflows/release.yml
 examples/dependabot-automerge.yml  -> .github/workflows/dependabot-automerge.yml
 examples/retry-infrastructure.yml  -> .github/workflows/retry-infrastructure.yml
 examples/dependabot-rust.yml        -> .github/dependabot.yml
-examples/rust-toolchain.toml        -> .github/rust-toolchain.toml
+examples/rust-toolchain.toml        -> ci/rust-toolchain.toml
 examples/release.conf               -> scripts/release.conf
 ```
 
