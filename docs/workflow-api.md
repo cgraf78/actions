@@ -628,11 +628,16 @@ Before installing profile capabilities, the runner fully upgrades the pinned
 APK's bootstrap packages against the configured repository. This keeps
 executables and their shared libraries on one supported Termux package state.
 
+The emulator gets the DNS servers behind the host's local resolvers, not the
+first ones in `/etc/resolv.conf`. Some GitHub-hosted runners put an egress proxy
+there that answers a loopback address of the host for `api.github.com`, which
+Android cannot reach. If the host names no other IPv4 server, the job warns and
+the emulator keeps its own choice.
+
 With `base` or `setup: dotfiles`, the runner then checks that `api.github.com`
-answers, because the emulator sometimes refuses every connection to it for a
-while. It waits up to about three minutes and prints where the connection
-stopped. If the API still does not answer, it prints a warning and runs the
-caller's command anyway, which may not need the API.
+answers. If it does not, the runner waits up to about three minutes and prints
+where the connection stopped. If the API still does not answer, it prints a
+warning and runs the caller's command anyway, which may not need the API.
 
 `force-dotfiles-update` maps to the dotfiles `SHDEPS_FORCE=1` API at the
 conventional-platform bootstrap boundary. It defaults off so ordinary callers
