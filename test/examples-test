@@ -21,6 +21,7 @@ for example in \
   dependabot.yml \
   dependabot-automerge.yml \
   dependabot-rust.yml \
+  rust-toolchain.toml \
   mise-lock-refresh.yml \
   retry-infrastructure.yml \
   rust-ci.yml \
@@ -114,8 +115,15 @@ yq -e '
     ([.ignore[] | select(."dependency-name" == "cgraf78/actions")] | length) == 1
   )] | length) == 1 and
   ([.updates[] | select(."package-ecosystem" == "cargo")] | length) == 1 and
+  ([.updates[] | select(."package-ecosystem" == "rust-toolchain" and .directory == "/.github")] | length) == 1 and
   ([.updates[] | select(.schedule.interval != "weekly")] | length) == 0
 ' "$examples/dependabot-rust.yml" >/dev/null
+
+# The toolchain action must accept the template as it is.
+mkdir -p "$tmp/rust-caller/.github"
+cp "$examples/rust-toolchain.toml" "$tmp/rust-caller/.github/"
+[[ $(GITHUB_WORKSPACE=$tmp/rust-caller bash "$root/.github/actions/rust-toolchain/select.sh" stable 2>/dev/null) =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+  fail 'the Rust version template is not usable'
 
 # Commit a minimal provider fixture because consumer-ci/sync.sh deliberately
 # rejects dirty or uncommitted provider bytes. Its HEAD becomes the exact lock

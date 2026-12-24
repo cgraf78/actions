@@ -11,3 +11,12 @@ updates:
     # commits. Ignoring self-references prevents an update PR for every merge.
     ignore:
       - dependency-name: "cgraf78/actions"
+
+  # Raises .github/rust-toolchain.toml, the release of the Rust smoke jobs.
+  - package-ecosystem: "rust-toolchain"
+    directory: "/.github"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "America/Chicago"

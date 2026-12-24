@@ -76,7 +76,7 @@ jobs:
         # This action is the shared OS policy used by shell, Rust, and future
         # language-specific CI workflows. Rust owns only the language setup and
         # commands below.
-        uses: cgraf78/actions/.github/actions/platform-matrix@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/platform-matrix@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           matrix-set: ${{ inputs.matrix-set }}
 
@@ -128,7 +128,7 @@ jobs:
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         continue-on-error: true
         timeout-minutes: 3
-        uses: cgraf78/actions/.github/actions/macos-proof@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/macos-proof@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           kind: rust-ci
           caller-inputs: ${{ inputs.caller-inputs }}
@@ -145,7 +145,7 @@ jobs:
     name: ${{ matrix.shard && format('{0} / {1}', matrix.name, matrix.shard) || matrix.name }}
     steps:
       - name: Install OS prerequisites
-        uses: cgraf78/actions/.github/actions/rust-ci-prereqs@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/rust-ci-prereqs@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           matrix-name: ${{ matrix.name }}
 
@@ -154,7 +154,7 @@ jobs:
       # shell-ci instead of making each consumer duplicate an OS matrix.
       - name: Install test prerequisites
         if: inputs.profiles != ''
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           matrix-name: ${{ matrix.name }}
           profiles: ${{ inputs.profiles }}
@@ -180,7 +180,7 @@ jobs:
         run: git config --global --add safe.directory "$(pwd)"
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/rust-toolchain@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           toolchain: ${{ inputs.rust-toolchain }}
 

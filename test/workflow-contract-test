@@ -536,8 +536,8 @@ check_rustup_bootstrap() (
   check_file '.runs.steps[0].run | contains("\"$GITHUB_ACTION_PATH/bootstrap.sh\"")' "$action/action.yml"
   check_file '.runs.steps[1].run == "command -v rustup >/dev/null"' "$action/action.yml"
   check_file ".runs.steps[1].if == \"inputs.mode == 'toolchain'\"" "$action/action.yml"
-  check_file '.runs.steps[1].if == .runs.steps[2].if' "$action/action.yml"
-  check_file '.runs.steps[2].uses | test("^dtolnay/rust-toolchain@[a-f0-9]{40}$")' "$action/action.yml"
+  check_file '.runs.steps[1].if == .runs.steps[2].if and .runs.steps[1].if == .runs.steps[3].if' "$action/action.yml"
+  check_file '.runs.steps[3].uses | test("^dtolnay/rust-toolchain@[a-f0-9]{40}$")' "$action/action.yml"
   check '.jobs.platform.steps[] | select(.name == "Install pinned Rustup").with.mode == "checkrun"' _shell-platforms.yml
 
   script=$root/$action/bootstrap.sh
