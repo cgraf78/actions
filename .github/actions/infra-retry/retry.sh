@@ -173,6 +173,52 @@ is_retryable_termux_apt_network_failure() {
   [[ "$final_exit" =~ exit\ code\ 100\.?$ ]]
 }
 
+is_retryable_release_metadata_failure() {
+  local log=$1
+
+  # `dot update` fails when Shdeps cannot read a dependency's releases from
+  # GitHub. Shdeps ends that row with `(curl exit N)` when no HTTP reply
+  # arrived and with `HTTP N` when GitHub answered, so only the first kind can
+  # be a lost connection. The exits accepted here are: host not resolved, no
+  # connection, timeout, failed TLS handshake, and connection lost. A proxy
+  # setting (5) or an untrusted certificate (60) stays red, and so does a row
+  # without a cause, which older Shdeps versions print.
+  #
+  # The update goes on after a failed row, so the row alone does not say why
+  # the job failed. Require all of the following:
+  # - every failed row and every failed stage of every update in the log is
+  #   this failure, so that a real failure beside it keeps the job red;
+  # - the job's only error is exit 1 and directly follows an update that ended
+  #   with errors. Output of a caller that went on after the update, such as
+  #   its own failing tests, breaks that link. The messages of a resumed
+  #   `dot init` and the Termux worker's crash-log dump do not.
+  awk '
+    { sub(/^[0-9T:.-]+Z /, "") }
+
+    /^##\[error\]/ {
+      if (!after_update) other = 1
+      update_failed_job = after_update &&
+        /(failed|completed) with exit code 1\.?$/
+      next
+    }
+    /^Done with errors in / { after_update = 1; next }
+    after_update && /^##\[group\]Android crash log / { in_crash_log = 1 }
+    in_crash_log { if (/^##\[endgroup\]/) in_crash_log = 0; next }
+    /^dot init: / || /^$/ { next }
+    { after_update = 0 }
+
+    /^\[[0-9]+\/[0-9]+\] [^ ]+ +failed / && ($2 != "Tools" || $4 !~ /^[0-9]+$/) { other = 1 }
+    /^  failed   GitHub: [0-9]+ failed/ { next }
+    /^  failed   [^ ]+ +release metadata fetch failed: [A-Za-z ]+ \(curl exit (6|7|28|35|52|56)\)$/ {
+      lost_connection = 1
+      next
+    }
+    /^  failed   / { other = 1 }
+
+    END { exit !(lost_connection && update_failed_job && !other) }
+  ' "$log"
+}
+
 is_retryable_runner_shutdown() {
   local log=$1
 
@@ -350,6 +396,9 @@ main() {
       retryable_leaf=$((retryable_leaf + 1))
     elif is_retryable_termux_apt_network_failure "$log"; then
       notice "allowlisted Termux apt network failure: $name"
+      retryable_leaf=$((retryable_leaf + 1))
+    elif is_retryable_release_metadata_failure "$log"; then
+      notice "allowlisted release metadata network failure: $name"
       retryable_leaf=$((retryable_leaf + 1))
     elif is_retryable_runner_shutdown "$log"; then
       notice "allowlisted runner shutdown: $name"

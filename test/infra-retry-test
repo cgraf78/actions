@@ -846,6 +846,129 @@ if grep -Fq 'rerun-failed-jobs' "$tmp/termux-partial/gh-calls"; then
   fail "partial Termux signature was rerun"
 fi
 
+# Shdeps could not read a dependency's releases from GitHub, so `dot update`
+# ended with errors and the job with exit 1. The rows and the lines after them
+# are those of two real Termux jobs that lost only api.github.com; the cause at
+# the end of each row is what Shdeps prints since it names one.
+mkdir -p "$tmp/metadata-logs"
+write_jobs "$tmp/metadata-jobs.json" \
+  '21:shell / Termux / Runtime / Android / Termux x86_64:failure' \
+  '22:shell / Termux / Required:failure'
+metadata_row='  failed   example/tool                 release metadata fetch failed'
+metadata_lost="$metadata_row: could not connect (curl exit 7)"
+metadata_stage='[3/5] Tools      failed   1 failed, 35 changed, 7 current               33s'
+metadata_done='Done with errors in 38s. Reload your shell: source ~/.zshrc'
+metadata_exit="##[error]The process '/usr/bin/sh' failed with exit code 1"
+
+# Runs one release metadata case; its log lines are the remaining arguments.
+run_metadata_case() {
+  local name=$1
+  shift
+  printf '%s\n' "$@" | stamp >"$tmp/metadata-logs/21.log"
+  run_case "$name" "$tmp/metadata-jobs.json" "$tmp/metadata-logs"
+}
+
+expect_metadata_retry() {
+  local name=$1
+  run_metadata_case "$@"
+  grep -Fq 'rerun-failed-jobs' "$tmp/$name/gh-calls" ||
+    fail "$name was not rerun"
+  grep -Fq 'allowlisted release metadata network failure' \
+    "$tmp/$name/stdout" || fail "$name retry decision was not reported"
+}
+
+expect_metadata_red() {
+  local name=$1
+  run_metadata_case "$@"
+  if grep -Fq 'rerun-failed-jobs' "$tmp/$name/gh-calls"; then
+    fail "$name was rerun"
+  fi
+  grep -Fq 'not an allowlisted infrastructure failure' "$tmp/$name/stdout" ||
+    fail "$name decision was not reported"
+}
+
+for cause in 'could not resolve the host (curl exit 6)' \
+  'could not connect (curl exit 7)' 'timed out (curl exit 28)' \
+  'TLS handshake failed (curl exit 35)' 'connection lost (curl exit 52)' \
+  'connection lost (curl exit 56)'; do
+  exit_code=${cause//[^0-9]/}
+  expect_metadata_retry "metadata-curl-$exit_code" \
+    "$metadata_row: $cause" "$metadata_stage" "$metadata_done" "$metadata_exit"
+done
+
+# GitHub answered, the setup is wrong, or an older Shdeps named no cause. The
+# last two only look like an accepted exit.
+for cause in '' ': HTTP 401' ': HTTP 502' ': unreadable reply' \
+  ': curl was killed' ': could not use the proxy (curl exit 5)' \
+  ': request failed (curl exit 22)' ': certificate not trusted (curl exit 60)' \
+  ': request failed (curl exit 77)' ': HTTP 401 (curl exit 7)'; do
+  expect_metadata_red "metadata-red-${cause//[^A-Za-z0-9]/-}" \
+    "$metadata_row$cause" "$metadata_stage" "$metadata_done" "$metadata_exit"
+done
+
+# A plain Linux or macOS step reports its exit in other words.
+expect_metadata_retry metadata-plain-step \
+  "$metadata_lost" "$metadata_stage" "$metadata_done" \
+  '##[error]Process completed with exit code 1.'
+
+# The compact report: the group's own row comes first, `dot init` resumes once
+# and explains the failure, and the Termux worker dumps the crash log.
+expect_metadata_retry metadata-init-resumed \
+  "$metadata_stage" '  failed   GitHub: 1 failed, 636ms' "$metadata_lost" \
+  '  changed  GitHub: 16 changed' "$metadata_done" 'dot init plan:' \
+  "dot init: initialization is incomplete (stopped at phase converging)" \
+  'Cold bootstrap failed; resuming initialization once' \
+  "$metadata_stage" '  failed   GitHub: 1 failed, 48ms' "$metadata_lost" \
+  "$metadata_done" \
+  'dot init: initialization transaction could not be resumed safely' \
+  '##[group]Android crash log (host script exit 1)' \
+  'F libc    : an unrelated Android service crashed' '##[endgroup]' \
+  "$metadata_exit" '##[group]Terminate Emulator' '##[endgroup]'
+
+# The stage failed as a whole, or names no failed dependency.
+expect_metadata_red metadata-stage-failure \
+  "$metadata_lost" "$metadata_stage" "$metadata_done" \
+  '[3/5] Tools      failed   dependency update failed                      1s' \
+  "$metadata_done" "$metadata_exit"
+expect_metadata_red metadata-no-row \
+  "$metadata_stage" "$metadata_done" "$metadata_exit"
+# Another dependency failed for a reason of its own.
+expect_metadata_red metadata-other-dependency \
+  "$metadata_lost" \
+  '  failed   example/other                checksum mismatch' \
+  "$metadata_stage" "$metadata_done" "$metadata_exit"
+expect_metadata_red metadata-other-group \
+  "$metadata_lost" '  failed   Packages: 1 failed, 2s' \
+  "$metadata_stage" "$metadata_done" "$metadata_exit"
+# So did another stage, or an earlier update in the same job.
+expect_metadata_red metadata-other-stage \
+  "$metadata_lost" "$metadata_stage" \
+  '[4/5] Configs    failed   1 failed, 14 configs merged                   1s' \
+  "$metadata_done" "$metadata_exit"
+expect_metadata_red metadata-earlier-update \
+  '  failed   example/other                checksum mismatch' \
+  "$metadata_stage" "$metadata_done" \
+  "$metadata_lost" "$metadata_stage" "$metadata_done" "$metadata_exit"
+# The caller accepted the failed update, or a second one passed, and its own
+# tests then failed.
+expect_metadata_red metadata-caller-failure \
+  "$metadata_lost" "$metadata_stage" "$metadata_done" \
+  'Results: 230 passed, 1 failed' "$metadata_exit"
+expect_metadata_red metadata-recovered-update \
+  "$metadata_lost" "$metadata_stage" "$metadata_done" \
+  'Done in 3s. Reload your shell: source ~/.zshrc' "$metadata_exit"
+# Another step failed before or after the update, or the exit code is another.
+expect_metadata_red metadata-earlier-error \
+  'Results: 230 passed, 1 failed' \
+  '##[error]Process completed with exit code 1.' \
+  "$metadata_lost" "$metadata_stage" "$metadata_done" "$metadata_exit"
+expect_metadata_red metadata-later-error \
+  "$metadata_lost" "$metadata_stage" "$metadata_done" "$metadata_exit" \
+  'Uploading the report' '##[error]Process completed with exit code 1.'
+expect_metadata_red metadata-other-exit \
+  "$metadata_lost" "$metadata_stage" "$metadata_done" \
+  "##[error]The process '/usr/bin/sh' failed with exit code 124"
+
 # Runner timeouts have no action-owned marker. The bounded allowlist therefore
 # needs both the exact named network bootstrap step and the runner's current
 # timeout text; an application timeout must remain red.
