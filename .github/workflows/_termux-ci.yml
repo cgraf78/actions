@@ -95,7 +95,7 @@ jobs:
 
       - name: Stage exact Dot bootstrap payload
         if: inputs.setup == 'dotfiles'
-        uses: cgraf78/actions/.github/actions/dotfiles-bootstrap@648ae643d54c8ae2b510d717f95d12330a1b3f55
+        uses: cgraf78/actions/.github/actions/dotfiles-bootstrap@7f239b0bf7cf7669ff27fe97383fc744b47b6183
         env:
           HOME: ${{ github.workspace }}
         with:
@@ -104,14 +104,14 @@ jobs:
 
       - name: Install host Rust toolchain
         if: inputs.host-command != '' && inputs.rust-toolchain != ''
-        uses: cgraf78/actions/.github/actions/rust-toolchain@648ae643d54c8ae2b510d717f95d12330a1b3f55
+        uses: cgraf78/actions/.github/actions/rust-toolchain@7f239b0bf7cf7669ff27fe97383fc744b47b6183
         with:
           toolchain: ${{ inputs.rust-toolchain }}
           targets: x86_64-linux-android
 
       - name: Configure host Android NDK toolchain
         if: inputs.host-command != '' && inputs.rust-toolchain != ''
-        uses: cgraf78/actions/.github/actions/android-rust-toolchain@648ae643d54c8ae2b510d717f95d12330a1b3f55
+        uses: cgraf78/actions/.github/actions/android-rust-toolchain@7f239b0bf7cf7669ff27fe97383fc744b47b6183
         with:
           rust-target: x86_64-linux-android
 
@@ -130,7 +130,7 @@ jobs:
           eval "$HOST_COMMAND"
 
       - name: Download official Termux APK
-        uses: cgraf78/actions/.github/actions/download-release-asset@648ae643d54c8ae2b510d717f95d12330a1b3f55
+        uses: cgraf78/actions/.github/actions/download-release-asset@7f239b0bf7cf7669ff27fe97383fc744b47b6183
         with:
           repository: termux/termux-app
           tag: v0.118.3
@@ -171,7 +171,7 @@ jobs:
       # lib/sdk-installer.js at the runner's pinned commit.
       # test/workflow-contract-test ties all four to that step and pin.
       - name: Install Android SDK packages
-        uses: cgraf78/actions/.github/actions/android-sdk-packages@648ae643d54c8ae2b510d717f95d12330a1b3f55
+        uses: cgraf78/actions/.github/actions/android-sdk-packages@7f239b0bf7cf7669ff27fe97383fc744b47b6183
         with:
           api-level: 31
           target: default
@@ -179,7 +179,7 @@ jobs:
           build-tools-version: 37.0.0
 
       - name: Stage bounded Termux ADB helper
-        uses: cgraf78/actions/.github/actions/termux-adb@648ae643d54c8ae2b510d717f95d12330a1b3f55
+        uses: cgraf78/actions/.github/actions/termux-adb@7f239b0bf7cf7669ff27fe97383fc744b47b6183
 
       - name: Prepare Termux host runner
         shell: bash
