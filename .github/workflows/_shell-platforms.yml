@@ -80,7 +80,7 @@ jobs:
         # This neutral action is the OS-matrix source of truth. Future Rust,
         # C++, or other reusable workflows should call the same action, then
         # run language-specific setup/tests against the returned matrix.
-        uses: cgraf78/actions/.github/actions/platform-matrix@3ceb2f5639d42b2543a79fdab883832ad1c91e16
+        uses: cgraf78/actions/.github/actions/platform-matrix@648ae643d54c8ae2b510d717f95d12330a1b3f55
         with:
           matrix-set: ${{ inputs.matrix-set }}
 
@@ -123,7 +123,7 @@ jobs:
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         continue-on-error: true
         timeout-minutes: 3
-        uses: cgraf78/actions/.github/actions/macos-proof@3ceb2f5639d42b2543a79fdab883832ad1c91e16
+        uses: cgraf78/actions/.github/actions/macos-proof@648ae643d54c8ae2b510d717f95d12330a1b3f55
         with:
           kind: shell-ci
           caller-inputs: ${{ inputs.caller-inputs }}
@@ -153,7 +153,7 @@ jobs:
         # Healthy runs finish in ~90s; a wedged apt mirror has been seen to hang
         # here for tens of minutes with no output.
         timeout-minutes: 20
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@3ceb2f5639d42b2543a79fdab883832ad1c91e16
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@648ae643d54c8ae2b510d717f95d12330a1b3f55
         with:
           matrix-name: ${{ matrix.name }}
           profiles: ${{ inputs.profiles }}
@@ -271,7 +271,7 @@ jobs:
       - name: Install pinned Rustup
         if: inputs.setup == 'checkrun' && matrix.name != 'Alpine'
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/rust-toolchain@3ceb2f5639d42b2543a79fdab883832ad1c91e16
+        uses: cgraf78/actions/.github/actions/rust-toolchain@648ae643d54c8ae2b510d717f95d12330a1b3f55
         with:
           mode: checkrun
 
@@ -325,7 +325,7 @@ jobs:
         # keeping Git and Mise retries short; 25m honestly contains the full
         # 21m55s inner budget plus local setup and teardown.
         timeout-minutes: 25
-        uses: cgraf78/actions/.github/actions/dotfiles-bootstrap@3ceb2f5639d42b2543a79fdab883832ad1c91e16
+        uses: cgraf78/actions/.github/actions/dotfiles-bootstrap@648ae643d54c8ae2b510d717f95d12330a1b3f55
         env:
           # The explicit cross-repository token wins for private dependencies.
           # Full-provider public CI still needs authenticated release metadata:
