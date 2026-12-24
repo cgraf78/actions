@@ -809,7 +809,7 @@ steps. This ordering lets branch protection continue to require only
 
 `stable` moves with every Rust release, and new lints can then fail the default
 branch without a change in the repository. To prevent that, add
-`.github/rust-toolchain.toml` with one exact release:
+`ci/rust-toolchain.toml` with one exact release:
 
 ```toml
 [toolchain]
@@ -824,7 +824,9 @@ to the newest release when it cannot use the file or gets another compiler. An
 exact release is installed without Clippy and rustfmt: a job that calls the
 `rust-toolchain` action itself and needs them must list them in `components`.
 Cargo and Rustup do not look
-in `.github`, so local builds are not affected.
+in `ci`, so local builds are not affected. The file cannot stay in `.github`:
+GitHub refuses Dependabot's pull requests for it there, so a job fails when it
+finds one.
 
 Let Dependabot raise the release with the `rust-toolchain` entry of
 `examples/dependabot-rust.yml`. The pull request runs the ordinary checks with

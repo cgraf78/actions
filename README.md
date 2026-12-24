@@ -161,7 +161,7 @@ jobs:
 The docs default checks missing public documentation and, like the other Cargo
 defaults, uses the committed lockfile. Repos with genuinely different policies
 can override quality-gate commands or pass an empty string to disable one.
-Repos can name the release that `stable` means in `.github/rust-toolchain.toml`,
+Repos can name the release that `stable` means in `ci/rust-toolchain.toml`,
 which Dependabot raises by pull request; see `examples/rust-toolchain.toml`.
 Repos with a declared MSRV can set `msrv-toolchain`; the shared quality gate
 runs the locked all-targets/all-features check last so it cannot change the
