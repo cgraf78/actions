@@ -91,7 +91,12 @@ printf '%s\n' "$*" >>"$FAKE_GH_CALLS"
 
 case "$*" in
   *'/actions/runs/'*'/jobs?'*)
-    cat "$FAKE_JOBS"
+    # A second request may get a later state of the run.
+    if [[ -e "$FAKE_JOBS.later" && $(grep -c '/jobs?' "$FAKE_GH_CALLS") -gt 1 ]]; then
+      cat "$FAKE_JOBS.later"
+    else
+      cat "$FAKE_JOBS"
+    fi
     ;;
   *'/actions/jobs/'*'/logs'*)
     case "${FAKE_LOG_FETCH_MODE:-normal}" in
@@ -110,6 +115,17 @@ case "$*" in
             'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2
         fi
         exit 1
+        ;;
+      missing)
+        printf '<Error><Code>BlobNotFound</Code></Error>'
+        printf 'gh: HTTP 404\n' >&2
+        exit 1
+        ;;
+      late)
+        if [[ $(grep -c '/logs' "$FAKE_GH_CALLS") -eq 1 ]]; then
+          printf 'gh: HTTP 404\n' >&2
+          exit 1
+        fi
         ;;
       unrelated-failure)
         printf 'unrelated log request failed\n' >&2
@@ -138,7 +154,8 @@ case "$*" in
     ;;
 esac
 EOF
-  chmod +x "$case_dir/bin/gh"
+  printf '#!/bin/sh\necho "$*" >>"%s"\n' "$case_dir/sleeps" >"$case_dir/bin/sleep"
+  chmod +x "$case_dir/bin/gh" "$case_dir/bin/sleep"
 
   FAKE_GH_CALLS="$case_dir/gh-calls" \
     FAKE_JOBS="$jobs" \
@@ -1218,6 +1235,62 @@ if grep -Fq 'rerun-failed-jobs' "$tmp/unavailable/gh-calls"; then
 fi
 grep -Fq 'could not read failed job log' "$tmp/unavailable/stdout" ||
   fail "unavailable-log decision was not reported"
+
+# The real shape of a job whose runner stopped answering during its tests: the
+# job ended, one step did not, and GitHub has no log.
+jq '.jobs[0].steps = [
+  {name: "Set up job", status: "completed", conclusion: "success"},
+  {name: "Install pinned Mise", status: "completed", conclusion: "skipped"},
+  {name: "Run tests", status: "in_progress", conclusion: null},
+  {name: "Stop containers", status: "pending", conclusion: null}
+]' "$tmp/unavailable-jobs.json" >"$tmp/lost-runner-jobs.json"
+run_case lost-runner "$tmp/lost-runner-jobs.json" "$tmp/unavailable-logs" 1 failure missing
+grep -Fq 'rerun-failed-jobs' "$tmp/lost-runner/gh-calls" ||
+  fail "job of a lost runner was not rerun"
+grep -Fq 'allowlisted lost runner' "$tmp/lost-runner/stdout" ||
+  fail "lost-runner decision was not reported"
+[[ $(<"$tmp/lost-runner/sleeps") == 60 && $(grep -c '/logs' "$tmp/lost-runner/gh-calls") -eq 2 ]] ||
+  fail "a lost runner was not checked again after a minute"
+
+# $1 names the case, $2 changes the jobs above, $3 is how the log request ends.
+expect_lost_runner_red() {
+  jq "$2" "$tmp/lost-runner-jobs.json" >"$tmp/$1-jobs.json"
+  run_case "$1" "$tmp/$1-jobs.json" "$tmp/unavailable-logs" 1 failure "$3"
+  if grep -Fq 'rerun-failed-jobs' "$tmp/$1/gh-calls"; then
+    fail "$1 was rerun"
+  fi
+}
+# GitHub did not say that the log is missing.
+expect_lost_runner_red lost-runner-log-error . unrelated-failure
+# A step had already failed, or every step reported its result.
+expect_lost_runner_red lost-runner-after-failure \
+  '.jobs[0].steps[0].conclusion = "failure"' missing
+expect_lost_runner_red lost-runner-finished \
+  '.jobs[0].steps[2] += {status: "completed", conclusion: "failure"}' missing
+expect_lost_runner_red lost-runner-never-started \
+  '.jobs[0].steps[2].status = "pending"' missing
+expect_lost_runner_red lost-runner-cancelled \
+  '.jobs[0].steps[0].conclusion = "cancelled"' missing
+expect_lost_runner_red lost-runner-two-steps \
+  '.jobs[0].steps[3].status = "in_progress"' missing
+expect_lost_runner_red lost-runner-no-steps 'del(.jobs[0].steps)' missing
+# Another job of the run has a failure of its own.
+expect_lost_runner_red lost-runner-other-job \
+  '.jobs += [{id: 43, name: "shell / ShellCheck", conclusion: "failure",
+    steps: [{name: "Lint", status: "completed", conclusion: "failure"}]}] | .total_count = 3' missing
+# GitHub was only late: a minute later the result or the log is there.
+jq '.jobs[0].steps[2] += {status: "completed", conclusion: "failure"}' \
+  "$tmp/lost-runner-jobs.json" >"$tmp/lost-runner-late-result-jobs.json.later"
+expect_lost_runner_red lost-runner-late-result . missing
+printf '##[error]Process completed with exit code 1.\n' |
+  tee "$tmp/aggregate-logs/41.log" >"$tmp/unavailable-logs/41.log"
+expect_lost_runner_red lost-runner-late-log . late
+rm -- "$tmp/unavailable-logs/41.log"
+# With a readable log the usual rules decide, whatever the list of steps says.
+run_case lost-runner-with-log "$tmp/lost-runner-jobs.json" "$tmp/aggregate-logs"
+if grep -Fq 'rerun-failed-jobs' "$tmp/lost-runner-with-log/gh-calls"; then
+  fail "a failure with a log was taken for a lost runner"
+fi
 
 write_jobs "$tmp/aggregate-jobs.json" '51:shell / Required:failure'
 run_case aggregate-only "$tmp/aggregate-jobs.json" "$tmp/aggregate-logs"
