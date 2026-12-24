@@ -298,6 +298,40 @@ is_retryable_runner_shutdown() {
   grep -Eq '##\[error\]The runner has received a shutdown signal\.' "$log"
 }
 
+# Whether GitHub knows neither the result nor the log of a failed job's last
+# step. `log_error` holds the error of the request for the log.
+lacks_job_result() {
+  local jobs=$1 job_id=$2 log_error=$3
+
+  # The log must not exist, as opposed to a request that failed.
+  grep -Fq 'HTTP 404' "$log_error" || return 1
+  jq -e --argjson job_id "$job_id" '
+    .jobs[] | select(.id == $job_id) | (.steps // [])
+    | ([.[] | select(.status == "in_progress" and .conclusion == null)] | length) == 1
+      and all(.[]; .conclusion == null or .conclusion == "success" or .conclusion == "skipped")
+  ' "$jobs" >/dev/null
+}
+
+# Call this only for a failed job whose log could not be read.
+is_retryable_lost_runner() {
+  local jobs=$1 job_id=$2 log=$3 later_jobs="${3}.jobs"
+
+  # A runner that stops answering in the middle of a job reports no result and
+  # uploads no log. GitHub ends the job as failed minutes later and leaves its
+  # current step "in_progress" for good.
+  lacks_job_result "$jobs" "$job_id" "$log.error" || return 1
+
+  # The step list and the log of an ordinary failure can also arrive late, and
+  # this controller starts as soon as the run ends. Ask again after a while.
+  sleep 60
+  if gh api "$jobs_endpoint" >"$later_jobs" &&
+    ! read_job_log "repos/$TARGET_REPOSITORY/actions/jobs/$job_id/logs" "$log"; then
+    lacks_job_result "$later_jobs" "$job_id" "$log.error"
+  else
+    return 1
+  fi
+}
+
 # Sets `stall_marker` to the matched token so the caller can report it.
 is_retryable_bounded_stall() {
   local log=$1 marker
@@ -405,9 +439,8 @@ main() {
   retry_tmp=$(mktemp -d)
   trap cleanup EXIT
   jobs="$retry_tmp/jobs.json"
-  gh api \
-    "repos/$TARGET_REPOSITORY/actions/runs/$TARGET_RUN_ID/jobs?filter=latest&per_page=100" \
-    >"$jobs"
+  local jobs_endpoint="repos/$TARGET_REPOSITORY/actions/runs/$TARGET_RUN_ID/jobs?filter=latest&per_page=100"
+  gh api "$jobs_endpoint" >"$jobs"
 
   local listed_jobs total_jobs
   listed_jobs=$(jq '.jobs | length' "$jobs")
@@ -448,8 +481,13 @@ main() {
     log="$retry_tmp/$job_id.log"
     if ! read_job_log \
       "repos/$TARGET_REPOSITORY/actions/jobs/$job_id/logs" "$log"; then
-      notice "could not read failed job log: $name"
-      unclassified_leaf=$((unclassified_leaf + 1))
+      if is_retryable_lost_runner "$jobs" "$job_id" "$log"; then
+        notice "allowlisted lost runner: $name"
+        retryable_leaf=$((retryable_leaf + 1))
+      else
+        notice "could not read failed job log: $name"
+        unclassified_leaf=$((unclassified_leaf + 1))
+      fi
       continue
     fi
 

@@ -208,7 +208,11 @@ installs that exhausted their attempts, and Termux emulator setup (package
 service, APK install, bootstrap) that never became ready. It also retries a
 job whose hosted runner GitHub shut down mid-job, recognized only by the
 runner's own `##[error]The runner has received a shutdown signal.`
-annotation, so it can apply after repository code started.
+annotation, so it can apply after repository code started. The same holds for a
+runner that stopped answering: GitHub ended the job while one of its steps was
+still in progress, no earlier step failed, and the job has no log, all of this
+unchanged a minute later. Repository code that brings down its own runner looks
+the same and also gets one rerun.
 
 It accepts two failures from a caller's own command. In the first, the command
 lost its connection to GitHub: curl, Git, or the lookup of the newest Dot
