@@ -208,7 +208,12 @@ installs that exhausted their attempts, and Termux emulator setup (package
 service, APK install, bootstrap) that never became ready. It also retries a
 job whose hosted runner GitHub shut down mid-job, recognized only by the
 runner's own `##[error]The runner has received a shutdown signal.`
-annotation, so it can apply after repository code started. It does not retry
+annotation, so it can apply after repository code started. The other failure
+it accepts from a caller's own command is a `dot update` that failed only
+because Shdeps lost its connection while it read a dependency's releases: every
+failed row must read `release metadata fetch failed` with a connection-level
+curl exit, and nothing but that update may have failed the job. A row that
+names an HTTP status, or no cause, stays red. The action does not retry
 ShellCheck findings, tests, builds, package-manager dependency or conflict
 errors, authentication failures, or mixed infrastructure/application
 failures.
