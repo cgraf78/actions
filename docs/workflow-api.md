@@ -765,7 +765,7 @@ Ubuntu quality gate.
 | Input                         | Default                                                             | Contract                                                                                                            |
 | ----------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `concurrency-scope`           | `default`                                                           | Stable identity for this call. Must differ between multiple Rust calls.                                             |
-| `rust-toolchain`              | `stable`                                                            | Toolchain passed to `dtolnay/rust-toolchain`.                                                                       |
+| `rust-toolchain`              | `stable`                                                            | Toolchain to install; see "Rust version" for `stable`.                                                                       |
 | `msrv-toolchain`              | `""`                                                                | Optional minimum supported Rust toolchain. Empty disables the MSRV steps.                                           |
 | `msrv-command`                | `cargo check --locked --all-targets --all-features`                 | Command run with the MSRV toolchain after all stable quality steps. Empty disables the check.                       |
 | `matrix-set`                  | `auto`                                                              | Platform matrix policy. See [Matrix Sets](#matrix-sets).                                                            |
@@ -804,6 +804,28 @@ The optional MSRV check is part of the existing Ubuntu quality job and runs
 last because installing that toolchain changes the default compiler for later
 steps. This ordering lets branch protection continue to require only
 `rust / Required`; it does not add a separate check name to administer.
+
+### Rust version
+
+`stable` moves with every Rust release, and new lints can then fail the default
+branch without a change in the repository. To prevent that, add
+`.github/rust-toolchain.toml` with one exact release:
+
+```toml
+[toolchain]
+channel = "1.101.0"
+```
+
+Every shared Rust job that is asked for `stable`, including the platform jobs,
+the Termux host build, and `rust-release.yml`, then installs that release. Any
+other value of `rust-toolchain` and `msrv-toolchain` is used as given. The file
+may contain comments but no other settings; a job fails rather than fall back
+to the newest release when it cannot use the file. Cargo and Rustup do not look
+in `.github`, so local builds are not affected.
+
+Let Dependabot raise the release with the `rust-toolchain` entry of
+`examples/dependabot-rust.yml`. The pull request runs the ordinary checks with
+the new compiler, and `dependabot-automerge.yml` lands it when they pass.
 
 ### RustSec advisory audit
 
@@ -943,7 +965,7 @@ inherit Rust target triples unless a caller deliberately chooses that contract.
 
 | Input               | Default                                                       | Contract                                                                                                                           |
 | ------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `rust-toolchain`    | `stable`                                                      | Toolchain passed to `dtolnay/rust-toolchain`.                                                                                      |
+| `rust-toolchain`    | `stable`                                                      | Toolchain to install; see "Rust version" for `stable`.                                                                                      |
 | `working-directory` | `.`                                                           | Directory where release commands run.                                                                                              |
 | `setup-command`     | `""`                                                          | Optional setup command run before validation/package commands.                                                                     |
 | `version-command`   | `cargo pkgid \| sed 's/.*@//'`                                | Prints a bare package version. Used with `tag-prefix` when `tag-command` is empty.                                                 |
