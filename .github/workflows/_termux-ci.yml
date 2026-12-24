@@ -402,12 +402,12 @@ jobs:
             *) echo "working-directory escapes checkout" >&2; exit 1 ;;
           esac
           cd "$workdir_path"
-          # The emulator sometimes refuses every connection to api.github.com
-          # within milliseconds while github.com works, for longer than the
-          # callers' own retries, so a caller that looks up a release fails at
-          # once. Wait a bounded time for the API and record where connections
-          # stop, because the cause is not known. Many callers never use the
-          # API, so running out of time only warns.
+          # A caller that looks up a release fails at once when Android cannot
+          # reach api.github.com. The known cause, a name server that answers a
+          # loopback address, is handled where the emulator's DNS servers are
+          # chosen. For any other, wait a bounded time and record where
+          # connections stop. Many callers never use the API, so running out of
+          # time only warns.
           trace_github() {
             local host
             for host in api.github.com github.com; do
@@ -551,6 +551,38 @@ jobs:
           } >"$RUNNER_TEMP/termux-ci-host.sh"
           chmod 0700 "$RUNNER_TEMP/termux-ci-host.sh"
 
+      - name: Choose emulator DNS servers
+        id: emulator-dns
+        run: |
+          # Some GitHub-hosted runners put an egress proxy first in
+          # /etc/resolv.conf. It answers a loopback address of the host, such as
+          # 127.0.0.2, for api.github.com. The emulator copies its name servers
+          # from that file, and inside Android the address is Android itself, so
+          # every connection is refused for the whole job. Give the emulator the
+          # servers behind the host's local resolvers instead, as the runner does
+          # for Docker. https://github.com/actions/runner-images/issues/15583
+          list_dns_servers() {
+            local file files=()
+            # systemd-resolved lists its uplinks in the first file; the second
+            # covers hosts without it. The emulator takes at most four servers.
+            for file in "$@"; do
+              [[ ! -r "$file" ]] || files+=("$file")
+            done
+            ((${#files[@]})) || return 0
+            awk '
+              $1 == "nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ &&
+                $2 !~ /^(127|0)\./ && !seen[$2]++ && count < 4 {
+                printf "%s%s", (count++ ? "," : ""), $2
+              }' "${files[@]}"
+          }
+          servers=$(list_dns_servers /run/systemd/resolve/resolv.conf /etc/resolv.conf)
+          if [[ -n "$servers" ]]; then
+            echo "Emulator DNS servers: $servers"
+            echo "option=-dns-server $servers" >>"$GITHUB_OUTPUT"
+          else
+            echo "::warning::No IPv4 DNS server outside this host found; the emulator uses its own choice"
+          fi
+
       - name: Run caller tests in Termux
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
@@ -569,5 +601,5 @@ jobs:
           # `-no-metrics` answers the emulator's metrics-consent banner, which it
           # prints as a "WARNING - ACTION REQUIRED" block on every launch and
           # plans to turn into a blocking prompt. It keeps collection off.
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -no-metrics
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -no-metrics ${{ steps.emulator-dns.outputs.option }}
           script: bash "$RUNNER_TEMP/termux-ci-host.sh"

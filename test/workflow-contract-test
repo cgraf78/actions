@@ -879,6 +879,64 @@ check_termux_api_wait() {
   }
 }
 
+# A runner's egress proxy may stand first in resolv.conf and answer addresses
+# that only the host can use. Run the whole step with such files in place of the
+# two real ones: a mistyped output would silently bring the proxy back.
+check_termux_emulator_dns() {
+  local workflow=$root/.github/workflows/_termux-ci.yml script options tmp
+  check_step_order 'Choose emulator DNS servers' 'Run caller tests in Termux' \
+    _termux-ci.yml termux || return 1
+  options=$(yq -r '.jobs.termux.steps[] | select(.name == "Run caller tests in Termux").with["emulator-options"]' \
+    "$workflow")
+  # shellcheck disable=SC2016 # The expression is literal workflow source.
+  [[ $options == *' ${{ steps.emulator-dns.outputs.option }}' ]] || {
+    echo 'workflow contract failed: the emulator does not get the chosen DNS servers' >&2
+    return 1
+  }
+
+  script=$(yq -r '.jobs.termux.steps[] | select(.id == "emulator-dns").run' "$workflow")
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmp"' RETURN
+  [[ $script == *' /run/systemd/resolve/resolv.conf /etc/resolv.conf)'* ]] || {
+    echo 'workflow contract failed: emulator DNS servers come from unexpected files' >&2
+    return 1
+  }
+  script=${script//\/run\/systemd\/resolve\/resolv.conf/$tmp/uplinks}
+  script=${script//"$tmp/uplinks /etc/resolv.conf"/"$tmp/uplinks $tmp/resolv"}
+
+  # $1 names the case, $2 the expected servers. $3 and $4 are the contents of
+  # systemd-resolved's list and of /etc/resolv.conf; `-` leaves the file out.
+  expect_servers() {
+    local name=$1 want=${2:+option=-dns-server $2}
+    rm -f -- "$tmp/uplinks" "$tmp/resolv"
+    [[ $3 == - ]] || printf '%b' "$3" >"$tmp/uplinks"
+    [[ $4 == - ]] || printf '%b' "$4" >"$tmp/resolv"
+    : >"$tmp/output"
+    if ! GITHUB_OUTPUT=$tmp/output bash -e -c "$script" >"$tmp/log" 2>&1 ||
+      [[ $(<"$tmp/output") != "$want" ]] ||
+      { [[ -z $want ]] && ! grep -q '^::warning::' "$tmp/log"; }; then
+      printf 'workflow contract failed: emulator DNS, %s: got "%s", want "%s"\n' \
+        "$name" "$(<"$tmp/output")" "$want" >&2
+      cat "$tmp/log" >&2
+      return 1
+    fi
+  }
+
+  local uplink='nameserver 168.63.129.16\nsearch example.test\n'
+  local proxy='# proxy\nnameserver 127.0.0.100\nnameserver 127.0.0.53\nnameserver 168.63.129.16\n'
+  local stub='nameserver 127.0.0.53\noptions edns0\n'
+  expect_servers 'egress proxy' 168.63.129.16 "$uplink" "$proxy" || return 1
+  expect_servers 'ordinary runner' 168.63.129.16 "$uplink" "$stub" || return 1
+  expect_servers 'no systemd-resolved' 168.63.129.16 - "$proxy" || return 1
+  expect_servers 'only loopback servers' '' - "$stub" || return 1
+  expect_servers 'only IPv6 servers' '' 'nameserver 2001:db8::1\n' - || return 1
+  expect_servers 'no files' '' - - || return 1
+  # The files must stay separate even without a final newline.
+  expect_servers 'at most four servers' 192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4 \
+    'nameserver 192.0.2.1\nnameserver 192.0.2.2' \
+    'nameserver 192.0.2.3\nnameserver 192.0.2.4\nnameserver 192.0.2.5' || return 1
+}
+
 check_termux_cores() {
   local script cores
   script=$(yq -r '.jobs.termux.steps[] | select(.name == "Validate emulator CPU allocation").run' \
@@ -1776,6 +1834,7 @@ check_no_literal_infra_markers() {
 
 check_termux_host_cleanup
 check_termux_api_wait
+check_termux_emulator_dns
 contracts
 check_termux_cores
 check_android_sdk_packages
