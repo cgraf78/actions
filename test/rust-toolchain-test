@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# rust-toolchain-test: which Rust release a job installs, and when it must fail.
+set -euo pipefail
+
+root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+action=$root/.github/actions/rust-toolchain
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export GITHUB_WORKSPACE=$tmp/caller GITHUB_OUTPUT=$tmp/output
+file=$GITHUB_WORKSPACE/.github/rust-toolchain.toml
+mkdir -p "${file%/*}"
+
+fail() {
+  printf 'rust-toolchain-test: %s\n' "$1" >&2
+  cat "$tmp/log" >&2
+  exit 1
+}
+
+# Run the action's own step for toolchain $1, as the runner does.
+step=$(yq -r '.runs.steps[] | select(.id == "select").run' "$action/action.yml")
+select_toolchain() {
+  : >"$GITHUB_OUTPUT"
+  GITHUB_ACTION_PATH=$action REQUESTED_TOOLCHAIN=$1 \
+    bash --noprofile --norc -e -o pipefail -c "$step" >"$tmp/log" 2>&1
+}
+
+# $1 names the case, $2 is the request, and $3 the release to install.
+expect() {
+  select_toolchain "$2" || fail "$1: failed"
+  [[ $(<"$GITHUB_OUTPUT") == "toolchain=$3" ]] ||
+    fail "$1: got '$(<"$GITHUB_OUTPUT")', want '$3'"
+}
+
+# $1 names the case; the file on standard input must stop the job.
+expect_refused() {
+  cat >"$file"
+  if select_toolchain stable; then fail "$1: accepted"; fi
+  [[ ! -s $GITHUB_OUTPUT ]] || fail "$1: still named a toolchain"
+  grep -q '^::error file=.github/rust-toolchain.toml::' "$tmp/log" ||
+    fail "$1: gave no reason"
+}
+
+expect 'no file' stable stable
+printf '# why\n\n[toolchain]\nchannel = "1.101.0"\n' >"$file"
+expect 'pinned release' stable 1.101.0
+expect 'minimum supported release' 1.85 1.85
+expect 'nightly' nightly-2026-12-01 nightly-2026-12-01
+
+printf '' | expect_refused 'empty file'
+printf '[toolchain]\nchannel = "stable"\n' | expect_refused 'moving channel'
+printf '[toolchain]\nchannel = "1.101"\n' | expect_refused 'release without its patch number'
+printf 'channel = "1.101.0"\n' | expect_refused 'missing section'
+printf '[toolchain]\nchannel = "1.101.0"\ncomponents = ["miri"]\n' |
+  expect_refused 'setting without effect'
+printf '[toolchain]\nchannel = "1.101.0"\nchannel = "1.100.0"\n' | expect_refused 'two releases'
+printf '[toolchain]\nchannel = "1.101.0; id"\n' | expect_refused 'shell text'
+rm -- "$file"
+ln -s "$tmp/absent" "$file"
+if select_toolchain stable; then fail 'link without a target: accepted'; fi
+
+[[ $(yq -r '.runs.steps[] | select(.uses // "" | test("^dtolnay/")).with.toolchain' \
+  "$action/action.yml") == *' steps.select.outputs.toolchain '* ]] ||
+  fail 'the selected release is not the installed one'
+
+# The compiler that later steps get must be the pinned one.
+verify=$(yq -r '.runs.steps[] | select(.name == "Verify pinned Rust release").run' "$action/action.yml")
+mkdir "$tmp/bin"
+# $1 is what rustc reports, and $2 its exit status.
+verify_release() {
+  printf '#!/bin/sh\necho "%s"\nexit %s\n' "$1" "$2" >"$tmp/bin/rustc"
+  chmod +x "$tmp/bin/rustc"
+  PATH=$tmp/bin:$PATH PINNED_RELEASE=1.101.0 \
+    bash --noprofile --norc -e -o pipefail -c "$verify" >"$tmp/log" 2>&1
+}
+verify_release 'rustc 1.101.0 (0123abcd0 2026-12-20)' 0 || fail 'the pinned compiler was refused'
+if verify_release 'rustc 1.101.1 (0123abcd0 2026-12-20)' 0; then fail 'another release was accepted'; fi
+if verify_release 'rustc 1.101.0-beta.1 (0123abcd0 2026-12-20)' 0; then fail 'a beta was accepted'; fi
+if verify_release '' 1; then fail 'a compiler that does not run was accepted'; fi
+
+# This repository pins its own smoke jobs, which install the release for real
+# on every platform.
+GITHUB_WORKSPACE=$root
+select_toolchain stable || fail 'this repository has an unusable version file'
+[[ $(<"$GITHUB_OUTPUT") =~ ^toolchain=[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+  fail 'this repository does not pin the Rust release of its smoke jobs'
+
+echo 'rust-toolchain-test: ok'

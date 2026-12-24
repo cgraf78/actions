@@ -13,6 +13,8 @@ this repo and by other `cgraf78` repositories.
 - `shell-ci-prereqs` installs shell test dependencies by profile and setup mode.
 - `shellcheck-inventory` validates a repository-owned typed inventory and runs
   ShellCheck over every reviewed program while excluding declared fixtures.
+- `rust-toolchain` installs Rust. For `stable` it uses the exact release in the
+  caller's `.github/rust-toolchain.toml`, if there is one.
 - `rust-ci-prereqs` installs Rust CI prerequisites that are not handled by
   `dtolnay/rust-toolchain`.
 - `musl-build-prereqs` installs the musl linker toolchain, and optionally adds

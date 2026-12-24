@@ -444,6 +444,9 @@ jobs:
         shell: bash
         run: test/rust-prereqs-test
 
+      - name: Test Rust version selection
+        run: test/rust-toolchain-test
+
       - name: Lint shell inventory
         uses: ./.github/actions/shellcheck-inventory
         with:

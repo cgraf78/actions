@@ -6,7 +6,7 @@ inputs:
     description: Use toolchain mode for standard setup or checkrun for the Checkrun development tools.
     default: toolchain
   toolchain:
-    description: Rustup toolchain specification for toolchain mode.
+    description: Rustup toolchain specification for toolchain mode. For `stable`, the release in the caller's .github/rust-toolchain.toml is used if that file exists.
     default: stable
   targets:
     description: Comma-separated Rust compilation targets for toolchain mode.
@@ -31,10 +31,36 @@ runs:
       shell: bash
       run: command -v rustup >/dev/null
 
+    - name: Select Rust toolchain
+      id: select
+      if: inputs.mode == 'toolchain'
+      shell: bash
+      env:
+        REQUESTED_TOOLCHAIN: ${{ inputs.toolchain }}
+      run: |
+        toolchain=$(bash "$GITHUB_ACTION_PATH/select.sh" "$REQUESTED_TOOLCHAIN")
+        printf 'toolchain=%s\n' "$toolchain" >>"$GITHUB_OUTPUT"
+
     - name: Install selected Rust toolchain
       if: inputs.mode == 'toolchain'
       uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
       with:
-        toolchain: ${{ inputs.toolchain }}
+        toolchain: ${{ steps.select.outputs.toolchain }}
         targets: ${{ inputs.targets }}
         components: ${{ inputs.components }}
+
+    # The action above only warns when it cannot make the release the default,
+    # and an override in the caller can hide it. Later steps would then use
+    # another compiler without a word.
+    - name: Verify pinned Rust release
+      if: inputs.mode == 'toolchain' && inputs.toolchain == 'stable' && steps.select.outputs.toolchain != 'stable'
+      shell: bash
+      env:
+        PINNED_RELEASE: ${{ steps.select.outputs.toolchain }}
+      run: |-
+        active=$(rustc --version)
+        if [[ "$active" != "rustc $PINNED_RELEASE "* ]]; then
+          printf '::error::.github/rust-toolchain.toml pins Rust %s, but the job uses %s\n' \
+            "$PINNED_RELEASE" "$active"
+          exit 1
+        fi
