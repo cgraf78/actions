@@ -114,7 +114,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/rust-toolchain@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           toolchain: ${{ inputs.rust-toolchain }}
 
@@ -281,7 +281,7 @@ jobs:
 
       - name: Install Rust
         if: matrix.enabled
-        uses: cgraf78/actions/.github/actions/rust-toolchain@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/rust-toolchain@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           toolchain: ${{ inputs.rust-toolchain }}
           targets: ${{ matrix.rust-target }}
@@ -291,7 +291,7 @@ jobs:
           matrix.enabled &&
           (matrix.rust-target == 'aarch64-linux-android' ||
           matrix.rust-target == 'x86_64-linux-android')
-        uses: cgraf78/actions/.github/actions/android-rust-toolchain@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/android-rust-toolchain@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           rust-target: ${{ matrix.rust-target }}
 
@@ -303,7 +303,7 @@ jobs:
         if: >-
           matrix.enabled && inputs.install-musl-tools &&
           endsWith(matrix.rust-target, '-musl')
-        uses: cgraf78/actions/.github/actions/musl-build-prereqs@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/musl-build-prereqs@053a3b8c12a417218272934dbaeafd3da5bff1d4
 
       - name: Run repo setup
         if: matrix.enabled && inputs.setup-command != ''
@@ -411,7 +411,7 @@ jobs:
 
       - name: Upload release assets
         if: matrix.enabled
-        uses: cgraf78/actions/.github/actions/upload-release-assets@7f239b0bf7cf7669ff27fe97383fc744b47b6183
+        uses: cgraf78/actions/.github/actions/upload-release-assets@053a3b8c12a417218272934dbaeafd3da5bff1d4
         with:
           asset-paths: ${{ steps.release-assets.outputs.asset-paths }}
           github-token: ${{ github.token }}
