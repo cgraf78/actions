@@ -141,7 +141,7 @@ jobs:
         # Keep this in step with the platform prerequisite cap. The shared
         # retry controller recognizes this named network-bootstrap timeout.
         timeout-minutes: 20
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@22bde4b38f9097fbf455a194e2c00d60d9d4418e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@43a62fa2ac0cfee111005864302385ef6d53b4c9
         with:
           matrix-name: Ubuntu
           profiles: base,shellcheck
@@ -158,7 +158,7 @@ jobs:
           persist-credentials: false
 
       - name: Validate and lint shell inventory
-        uses: cgraf78/actions/.github/actions/shellcheck-inventory@22bde4b38f9097fbf455a194e2c00d60d9d4418e
+        uses: cgraf78/actions/.github/actions/shellcheck-inventory@43a62fa2ac0cfee111005864302385ef6d53b4c9
         with:
           inventory-path: ${{ inputs.shellcheck-inventory-path }}
           exclude-codes: ${{ inputs.shellcheck-exclude-codes }}
@@ -220,7 +220,7 @@ jobs:
     steps:
       - name: Record that macOS passed
         continue-on-error: true
-        uses: cgraf78/actions/.github/actions/record-macos-proof@22bde4b38f9097fbf455a194e2c00d60d9d4418e
+        uses: cgraf78/actions/.github/actions/record-macos-proof@43a62fa2ac0cfee111005864302385ef6d53b4c9
         with:
           kind: shell-ci
           caller-inputs: ${{ toJSON(inputs) }}
