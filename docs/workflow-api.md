@@ -645,6 +645,9 @@ shebangs such as `#!/usr/bin/env bash` instead of embedding an app data path.
 Before installing profile capabilities, the runner fully upgrades the pinned
 APK's bootstrap packages against the configured repository. This keeps
 executables and their shared libraries on one supported Termux package state.
+Packages that Termux recommends come along, except `clang`, which the `python`
+profile would otherwise pull in through `pip`. There is no compiler profile; a
+caller command that needs one installs it itself.
 
 The emulator gets the DNS servers behind the host's local resolvers, not the
 first ones in `/etc/resolv.conf`. Some GitHub-hosted runners put an egress proxy
