@@ -320,7 +320,10 @@ jobs:
             exit 2
           fi
           has_profile jq && packages+=(jq)
-          has_profile python && packages+=(python)
+          # `python` recommends `pip`, which recommends `clang`: about 90 MB and
+          # half a minute for a compiler that no caller asked for. The trailing
+          # `-` tells apt to leave out that one package; the rest still comes.
+          has_profile python && packages+=(python clang-)
           has_profile zsh && packages+=(zsh)
           has_profile lua && packages+=(lua54)
           has_profile neovim && packages+=(neovim)
