@@ -5,7 +5,12 @@ set -euo pipefail
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
 tmp=$(cd -P -- "$tmp" && pwd -P)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+trap 'rm -rf "$tmp"' EXIT
+# End on a signal: the main installer test stops this one with TERM and waits,
+# and a trap that only cleans up would let the test run on.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # shellcheck source=test/fixture-env.sh
 . "$root/test/fixture-env.sh"
 actions_fixture_path "$tmp" || exit "$?"

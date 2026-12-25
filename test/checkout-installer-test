@@ -18,8 +18,13 @@ network_signal_pid=
 network_signal_release=
 interrupt_killer_pid=
 lock_wait_pid=
+development_pid=
 
 cleanup() {
+  if [[ -n "$development_pid" ]]; then
+    kill -TERM "$development_pid" 2>/dev/null || true
+    wait "$development_pid" 2>/dev/null || true
+  fi
   if [[ -n "$blocking_release" ]]; then
     : >"$blocking_release"
   fi
@@ -64,6 +69,12 @@ fail() {
   printf 'checkout-installer-test: %s\n' "$1" >&2
   exit 1
 }
+
+# The development test shares nothing with this one and takes a quarter of the
+# time, so it runs beside it. The end of this file reports its result.
+"$BASH" "$root/test/checkout-installer-development-test" \
+  >"$tmp/development.log" 2>&1 &
+development_pid=$!
 
 files_identical() {
   local left=$1 right=$2 left_hash right_hash
@@ -4962,6 +4973,11 @@ assert_registration_cancellation network "$source_work/install.sh" \
 assert_registration_cancellation git "$post_v1_source/install.sh" \
   "file://$post_v1_remote" 143 network-git
 
-"$BASH" "$root/test/checkout-installer-development-test"
+development_status=0
+wait "$development_pid" || development_status=$?
+development_pid=
+cat "$tmp/development.log"
+[[ "$development_status" -eq 0 ]] ||
+  fail "checkout-installer-development-test failed with status $development_status"
 
 printf 'checkout-installer-test: ok\n'
