@@ -1,0 +1,29 @@
+name: Test shards
+description: Validate a caller's test shards and expand the platform rows that they split.
+
+inputs:
+  shards:
+    description: JSON array of {"name", "command"} objects, each with an optional "platforms" name list.
+    required: true
+  matrix:
+    description: Platform matrix to expand. Empty only validates the shards, which then cannot name platforms.
+    required: false
+    default: ""
+
+outputs:
+  matrix:
+    description: The matrix with one row per shard on every platform that is split.
+    value: ${{ steps.expand.outputs.matrix }}
+
+runs:
+  using: composite
+  steps:
+    - name: Expand test shards
+      id: expand
+      shell: bash
+      env:
+        SHARD_MATRIX: ${{ inputs.matrix }}
+        TEST_SHARDS: ${{ inputs.shards }}
+      run: |-
+        matrix=$("$GITHUB_ACTION_PATH/expand.sh")
+        printf 'matrix=%s\n' "$matrix" >>"$GITHUB_OUTPUT"

@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# test-shards-test: which platform rows a caller's test shards split, and which
+# lists are refused. A list that is accepted but understood wrongly would drop
+# tests from a run that still reports success.
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+expand=$root/.github/actions/test-shards/expand.sh
+
+fail() {
+  printf 'test-shards-test: %s\n' "$1" >&2
+  exit 1
+}
+
+mac='{"name":"macOS","runner":"macos-latest"}'
+debian='{"name":"Debian","runner":"ubuntu-latest","container":"debian:stable"}'
+matrix="{\"include\":[$mac,$debian]}"
+
+# expect WHAT SHARDS MATRIX ROWS
+expect() {
+  local got
+  got=$(TEST_SHARDS=$2 SHARD_MATRIX=$3 "$expand") || fail "$1: refused"
+  [[ $(wc -l <<<"$got") -eq 1 ]] || fail "$1: the matrix is not one line"
+  jq -e --argjson rows "$4" '. == {include: $rows}' <<<"$got" >/dev/null ||
+    fail "$1: wrong matrix: $got"
+}
+
+# refused WHAT SHARDS [MATRIX [MESSAGE]]
+refused() {
+  local rc=0 out err
+  err=$(mktemp)
+  out=$(TEST_SHARDS=$2 SHARD_MATRIX=${3-$matrix} "$expand" 2>"$err") || rc=$?
+  [[ $rc -ne 0 ]] || fail "accepted $1: $2"
+  # The action publishes whatever is printed.
+  [[ -z $out ]] || fail "printed a matrix for $1: $out"
+  [[ $(<"$err") == *"test-shards: "*"${4:-}"* ]] || fail "$1: unclear message: $(<"$err")"
+  rm -f -- "$err"
+}
+
+# shellcheck disable=SC2016 # `$row` and its like are jq variables.
+row() { jq -nc --argjson row "$1" --arg name "$2" --arg command "$3" '$row + {shard: $name, "shard-command": $command}'; }
+
+two='[{"name":"cargo","command":"cargo test --locked"},{"name":"acceptance","command":"cargo build --locked\nbash tests/run"}]'
+mac_two=$(row "$mac" cargo 'cargo test --locked'),$(row "$mac" acceptance $'cargo build --locked\nbash tests/run')
+debian_two=$(row "$debian" cargo 'cargo test --locked'),$(row "$debian" acceptance $'cargo build --locked\nbash tests/run')
+expect 'shards without platforms split every platform' "$two" "$matrix" "[$mac_two,$debian_two]"
+
+on_mac=$(jq -c 'map(. + {platforms: ["macOS"]})' <<<"$two")
+expect 'a platform that no shard names keeps its row' "$on_mac" "$matrix" "[$mac_two,$debian]"
+
+expect 'a shard for one platform joins those for all' \
+  '[{"name":"a","command":"a"},{"name":"b","command":"b","platforms":["Debian"]}]' "$matrix" \
+  "[$(row "$mac" a a),$(row "$debian" a a),$(row "$debian" b b)]"
+
+expect 'two platforms may split differently under one name' \
+  '[{"name":"a","command":"x","platforms":["macOS"]},{"name":"a","command":"y","platforms":["Debian"]}]' "$matrix" \
+  "[$(row "$mac" a x),$(row "$debian" a y)]"
+
+# shellcheck disable=SC2016 # The text must arrive exactly as written.
+expect 'a command with quotes and expressions stays data' \
+  '[{"name":"a","command":"echo \"$HOME\" '"'"'${{ x }}'"'"' \\(1)"}]' "{\"include\":[$mac]}" \
+  "[$(row "$mac" a 'echo "$HOME" '"'"'${{ x }}'"'"' \(1)')]"
+
+TEST_SHARDS=$two SHARD_MATRIX='' "$expand" >/dev/null || fail 'refused a valid list without a matrix'
+
+# The whole action, as a workflow sees it: the inputs reach the script, and the
+# matrix comes back under the declared output. Were it missing, a split run
+# would have nothing to run.
+action=$root/.github/actions/test-shards/action.yml
+output=$(mktemp)
+trap 'rm -f -- "$output"' EXIT
+step=$(yq -r '.outputs.matrix.value' "$action")
+# shellcheck disable=SC2016 # The expression is GitHub's.
+[[ $step =~ ^'${{ steps.'([a-z]+)'.outputs.'([a-z]+)' }}'$ ]] || fail "unexpected output expression: $step"
+step=${BASH_REMATCH[1]} key=${BASH_REMATCH[2]}
+env_of() { yq -r ".runs.steps[] | select(.id == \"$step\").env | to_entries[] | select(.value == \"\${{ inputs.$1 }}\").key" "$action"; }
+shards_env=$(env_of shards) matrix_env=$(env_of matrix)
+[[ -n $shards_env && -n $matrix_env ]] || fail 'an input of the action does not reach its script'
+env "$shards_env=$two" "$matrix_env=$matrix" GITHUB_OUTPUT="$output" \
+  GITHUB_ACTION_PATH="${action%/*}" \
+  bash -c "$(yq -r ".runs.steps[] | select(.id == \"$step\").run" "$action")" ||
+  fail 'the action failed'
+published=$(sed -n "s/^$key=//p" "$output")
+# jq accepts empty input, so ask for the text first.
+[[ -n $published ]] || fail "the action published no $key: $(<"$output")"
+jq -e --argjson rows "[$mac_two,$debian_two]" '. == {include: $rows}' <<<"$published" >/dev/null ||
+  fail "the action published the wrong matrix: $published"
+
+for invalid in 'not json' '{}' '[]' 'null' '"cargo test"' '[1]' '[[]]' '[{"name":"a","command":"true"}] []' \
+  '[{"name":"a"}]' '[{"command":"true"}]' '[{"name":"a","command":"   "}]' '[{"name":"a","command":1}]' \
+  '[{"name":1,"command":"true"}]' '[{"name":"","command":"true"}]' '[{"name":"a/b","command":"true"}]' \
+  '[{"name":"a","command":"true","extra":1}]' '[{"name":"a","command":"true","platform":["macOS"]}]'; do
+  refused 'a malformed list' "$invalid"
+  refused 'a malformed list without a matrix' "$invalid" ''
+done
+for platforms in '[]' '"macOS"' 'null' '[1]' '["macOS","macOS"]'; do
+  refused 'malformed platforms' '[{"name":"a","command":"true","platforms":'"$platforms"'}]'
+done
+refused 'a bad name beside valid platforms' '[{"name":"a/b","command":"true","platforms":["macOS"]}]'
+refused 'a blank command beside valid platforms' '[{"name":"a","command":" ","platforms":["macOS"]}]'
+refused 'an unknown platform' '[{"name":"a","command":"true","platforms":["macOS","Solaris"]}]' "$matrix" Solaris
+refused 'Termux, which is not in this matrix' '[{"name":"a","command":"true","platforms":["Termux"]}]' "$matrix" Termux
+refused 'platforms without a matrix' '[{"name":"a","command":"true","platforms":["macOS"]}]' '' platforms
+refused 'the same name twice' '[{"name":"a","command":"true"},{"name":"a","command":"false"}]' "$matrix" 'same name'
+refused 'the same name twice without a matrix' '[{"name":"a","command":"true"},{"name":"a","command":"false"}]' '' 'same name'
+refused 'the same name twice on one platform' \
+  '[{"name":"a","command":"true"},{"name":"a","command":"false","platforms":["Debian"]}]' "$matrix" 'same name'
+for name in 'a ' $'a\n' $'a\nb' 'Required '; do
+  refused 'a name with loose white space' "$(jq -nc --arg name "$name" '[{name: $name, command: "true"}]')"
+done
+# infra-retry ignores the failures of jobs with these names.
+for derived in Required Result; do
+  refused 'the name of a derived job' '[{"name":"'"$derived"'","command":"true"}]'
+done
+
+printf 'test-shards-test: ok\n'
