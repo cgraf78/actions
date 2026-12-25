@@ -74,16 +74,10 @@ jobs:
         test -f .github/workflows/shell-ci.yml
         test -f .github/workflows/_termux-ci.yml
         bash test/checkout-installer-test
-      termux-command: |
-        test "$(uname -o)" = Android
-        test "$PREFIX" = /data/data/com.termux/files/usr
-        test -x "$PREFIX/bin/bash"
-        curl --version >/dev/null
-        test -f .github/workflows/shell-ci.yml
-        test -f .github/workflows/_termux-ci.yml
-        bash test/checkout-installer-test
-        bash test/release-installer-termux-test --require-termux
-        bash test/consumer-installer-canary run .termux-ci/installer-canary
+      # Exercise the split Termux path live: two emulators, one shard each.
+      termux-shards: >-
+        [{"name": "checkout installer", "command": "test \"$(uname -o)\" = Android\ntest \"$PREFIX\" = /data/data/com.termux/files/usr\ntest -x \"$PREFIX/bin/bash\"\ncurl --version >/dev/null\ntest -f .github/workflows/shell-ci.yml\ntest -f .github/workflows/_termux-ci.yml\nbash test/checkout-installer-test"},
+         {"name": "release installer", "command": "bash test/release-installer-termux-test --require-termux\nbash test/consumer-installer-canary run .termux-ci/installer-canary"}]
       termux-host-command: |
         bash test/consumer-installer-canary prepare .termux-ci/installer-canary
       termux-profiles: base,procps
@@ -431,6 +425,10 @@ jobs:
       - name: Test when a push may skip macOS
         shell: bash
         run: test/macos-proof-test
+
+      - name: Test shard expansion
+        shell: bash
+        run: test/test-shards-test
 
       - name: Test musl build prerequisites
         shell: bash

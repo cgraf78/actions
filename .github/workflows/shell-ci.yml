@@ -62,6 +62,11 @@ on:
         description: Command to run after checkout and setup.
         required: true
         type: string
+      test-shards:
+        description: Optional JSON array of {"name", "command"} test shards, each with an optional "platforms" list. Those platforms run one parallel job per shard instead of test-command. Termux has its own list.
+        required: false
+        type: string
+        default: ""
       termux-command:
         description: Optional Android-specific test command. Empty reuses test-command.
         required: false
@@ -79,6 +84,11 @@ on:
         default: ""
       termux-profiles:
         description: Optional Termux profiles. Empty reuses profiles, then falls back to runtime.
+        required: false
+        type: string
+        default: ""
+      termux-shards:
+        description: Optional JSON array of {"name", "command"} test shards for Termux. When set, one parallel emulator job per shard replaces the Termux command.
         required: false
         type: string
         default: ""
@@ -116,6 +126,7 @@ jobs:
       profiles: ${{ inputs.profiles }}
       setup: ${{ inputs.setup }}
       test-command: ${{ inputs.test-command }}
+      test-shards: ${{ inputs.test-shards }}
 
   shellcheck:
     name: ShellCheck
@@ -165,6 +176,7 @@ jobs:
       host-command: ${{ inputs.termux-host-command }}
       profiles: ${{ inputs.termux-profiles != '' && inputs.termux-profiles || (inputs.profiles != '' && inputs.profiles || 'runtime') }}
       setup: ${{ inputs.setup }}
+      test-shards: ${{ inputs.termux-shards }}
 
   required:
     name: Required

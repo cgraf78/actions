@@ -538,6 +538,47 @@ references. The verifier checks all package rows, including targets that CI
 does not run. Check the provider WezTerm smoke, the base Shdeps install, and
 Termnav's real image-paste test.
 
+## Test Shards
+
+A platform job takes as long as all its suites together. Where a few platforms
+decide the wall time, split only those into parallel jobs:
+
+```yaml
+test-command: test/run
+test-shards: >-
+  [{"name": "part 1", "command": "test/run --part 1/2", "platforms": ["macOS"]},
+   {"name": "part 2", "command": "test/run --part 2/2", "platforms": ["macOS"]}]
+termux-shards: >-
+  [{"name": "part 1", "command": "test/run --part 1/2"},
+   {"name": "part 2", "command": "test/run --part 2/2"}]
+```
+
+`test-shards` of `shell-ci.yml` and `rust-ci.yml` covers the platforms of the
+matrix:
+
+- A shard without `platforms` runs on every platform. A platform that no shard
+  applies to keeps `test-command`.
+- A platform must be in the matrix of every event: with `matrix-set: auto`,
+  pushes and pull requests have no WSL, Fedora, or Alpine, so naming one fails.
+- Jobs are named `<platform> / <shard>`. Names are unique on each platform and
+  cannot be `Required` or `Result`, which name derived jobs.
+- Each shard starts on a fresh runner, with the same setup as an unsplit job,
+  and must build what it needs. More shards than needed cost runner time, and
+  an account runs only a few macOS jobs at once.
+- `Required` fails when any shard fails. The macOS proof for the default branch
+  covers all macOS shards of a call together.
+
+Termux is not a platform of the matrix. It has its own list, `termux-shards` in
+`shell-ci.yml` and `test-shards` in `termux-ci.yml`, whose shards cannot name
+platforms. It replaces the Termux command, and the host command runs in every
+shard. The jobs are named `Android / Termux x86_64 / <shard>`. `rust-ci.yml`
+cannot split its Termux job.
+
+A malformed list or an unknown platform fails the run. The workflow cannot see
+which suites a command runs, so a suite that is in no shard goes unnoticed
+here. Let the test runner derive the parts from its one list of suites, and
+test that every suite is in exactly one part.
+
 ## `shell-ci.yml`
 
 `shell-ci.yml` runs shell-tool tests across the shared platform matrix.
@@ -558,10 +599,12 @@ Termnav's real image-paste test.
 | `linux-runner`        | `""`     | JSON runner label string or label array for every Linux job; empty retains hosted defaults. |
 | `setup`               | `none`   | Named setup mode. Supported values are `none`, `checkrun`, and `dotfiles`.         |
 | `test-command`        | required | Caller-owned Bash command run on every conventional platform and, by default, Termux. |
+| `test-shards`         | `""`     | Optional JSON list of parallel jobs that replace `test-command` on the platforms they name. See [Test Shards](#test-shards). |
 | `termux-command`      | `""`     | Android-specific command override. Empty reuses `test-command`; it never skips CI. |
 | `termux-cores`        | `2`      | Positive integer number of virtual CPU cores assigned to the Android emulator. |
 | `termux-host-command` | `""`     | Optional Ubuntu-host preparation for artifacts copied into Termux.                 |
 | `termux-profiles`     | `""`     | Android override. Empty reuses `profiles`, then falls back to `runtime`.            |
+| `termux-shards`       | `""`     | Optional JSON list of parallel emulator jobs that replace the Termux command. See [Test Shards](#test-shards). |
 
 For example, `linux-runner: '["self-hosted","Linux","X64","shell-ci"]'`
 routes the selector, conventional Linux platforms, ShellCheck, Termux, and
@@ -775,7 +818,7 @@ Ubuntu quality gate.
 | `profiles`                    | `""`                                                                | Comma-separated `shell-ci-prereqs` profiles installed before tests on conventional platform jobs. Not used by Termux. |
 | `termux-profiles`             | `runtime`                                                           | Termux prerequisite profiles. Independent of `profiles`; there is no fallback between them.                          |
 | `test-command`                | `cargo test --locked`                                               | Caller-owned test command run on every selected platform.                                                           |
-| `test-shards`                 | `""`                                                                | Optional JSON array of `{"name": ..., "command": ...}` objects. When set, each platform runs one job per shard instead of `test-command`. |
+| `test-shards`                 | `""`                                                                | Optional JSON list of parallel jobs that replace `test-command` on the platforms they name, by default all. See [Test Shards](#test-shards). |
 | `fmt-command`                 | `cargo fmt --check`                                                 | Ubuntu quality formatting command. Empty disables the step.                                                         |
 | `clippy-command`              | `cargo clippy --locked --all-targets --all-features -- -D warnings` | Ubuntu quality lint command. Empty disables the step.                                                               |
 | `build-command`               | `cargo build --release --locked`                                    | Ubuntu quality build command. Empty disables the step.                                                              |
@@ -933,6 +976,7 @@ committed provider configuration.
 | `profiles`          | `runtime` | Termux profiles; `runtime` is lightweight, while `base` adds Git/curl. |
 | `rust-toolchain`    | `""`     | Optional toolchain enabling the fixed x86_64 Android NDK host build.   |
 | `setup`             | `none`   | Shell setup mode composed with the requested prerequisite profiles.   |
+| `test-shards`       | `""`     | Optional JSON list of parallel emulator jobs that replace `command`. See [Test Shards](#test-shards). |
 | `working-directory` | `.`      | Checkout-relative directory used by the host and Termux commands.     |
 | `linux-runner`      | `""`     | JSON runner label string or label array for the runtime and required jobs; empty retains hosted defaults. |
 

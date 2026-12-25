@@ -59,6 +59,11 @@ on:
         description: Command to run after checkout and setup.
         required: true
         type: string
+      test-shards:
+        description: Optional JSON array of {"name", "command", "platforms"} test shards run as separate jobs instead of test-command.
+        required: false
+        type: string
+        default: ""
     secrets:
       DEPENDENCY_GH_TOKEN:
         description: Optional GitHub token exposed to caller commands as GH_TOKEN, and as GITHUB_TOKEN in place of the read-only workflow token, for private dependency downloads or rate-limit avoidance.
@@ -72,8 +77,9 @@ jobs:
     runs-on: ${{ fromJSON(inputs.linux-runner || '"ubuntu-latest"') }}
     timeout-minutes: 5
     outputs:
-      # Without a verdict on the proof, every selected platform runs.
-      matrix: ${{ steps.proof.outputs.matrix || steps.runners.outputs.matrix }}
+      # Without a verdict on the proof, every selected platform runs. Shards
+      # that yield no matrix must fail here, not fall back to the unsplit one.
+      matrix: ${{ steps.proof.outputs.matrix || (inputs.test-shards == '' && steps.runners.outputs.matrix || steps.shards.outputs.matrix) }}
     steps:
       - name: Select platform matrix
         id: platforms
@@ -114,6 +120,15 @@ jobs:
           fi
           printf 'matrix=%s\n' "$matrix" >>"$GITHUB_OUTPUT"
 
+      # After the routing, so that every shard of a Linux platform inherits it.
+      - name: Apply test shards
+        id: shards
+        if: inputs.test-shards != ''
+        uses: cgraf78/actions/.github/actions/test-shards@22bde4b38f9097fbf455a194e2c00d60d9d4418e
+        with:
+          shards: ${{ inputs.test-shards }}
+          matrix: ${{ steps.runners.outputs.matrix }}
+
       # Pull requests, scheduled runs, and manual runs never come here.
       - name: Skip macOS if a pull request proved these files
         id: proof
@@ -127,7 +142,7 @@ jobs:
         with:
           kind: shell-ci
           caller-inputs: ${{ inputs.caller-inputs }}
-          matrix: ${{ steps.runners.outputs.matrix }}
+          matrix: ${{ inputs.test-shards == '' && steps.runners.outputs.matrix || steps.shards.outputs.matrix }}
 
   platform:
     needs: select-platforms
@@ -145,7 +160,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select-platforms.outputs.matrix) }}
 
-    name: ${{ matrix.name }}
+    name: ${{ matrix.shard && format('{0} / {1}', matrix.name, matrix.shard) || matrix.name }}
     steps:
       - name: Install OS prerequisites
         # Keep first-party prerequisites pinned so an outer reusable-workflow
@@ -349,7 +364,7 @@ jobs:
           # follows it.
           GH_TOKEN: ${{ secrets.DEPENDENCY_GH_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.DEPENDENCY_GH_TOKEN || github.token }}
-          TEST_COMMAND: ${{ inputs.test-command }}
+          TEST_COMMAND: ${{ matrix.shard && matrix['shard-command'] || inputs.test-command }}
         # Passing the caller-owned command through env avoids GitHub expression
         # template injection while keeping each repo in charge of its test script.
         #

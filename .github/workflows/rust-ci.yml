@@ -59,7 +59,7 @@ on:
         type: string
         default: cargo test --locked
       test-shards:
-        description: Optional JSON array of {"name", "command"} test shards. When set, every platform runs one parallel job per shard instead of test-command.
+        description: Optional JSON array of {"name", "command"} test shards, each with an optional "platforms" list. Those platforms, by default all, run one parallel job per shard instead of test-command.
         required: false
         type: string
         default: ""

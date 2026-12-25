@@ -6,6 +6,8 @@ this repo and by other `cgraf78` repositories.
 ## Actions
 
 - `platform-matrix` emits the shared OS/container matrix.
+- `test-shards` validates a caller's test shards and expands the platform rows
+  that they split.
 - `macos-proof` drops the macOS rows of a default-branch push whose files a pull
   request run already proved, and `record-macos-proof` records such a run.
 - `android-rust-toolchain` configures the runner-provided Android NDK for Rust

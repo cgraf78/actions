@@ -48,6 +48,11 @@ on:
         required: false
         type: string
         default: none
+      test-shards:
+        description: Optional JSON array of {"name", "command"} test shards run as separate emulator jobs instead of command.
+        required: false
+        type: string
+        default: ""
       working-directory:
         description: Checkout-relative directory where the command should run.
         required: false
@@ -63,7 +68,7 @@ permissions:
 
 jobs:
   termux:
-    name: Android / Termux x86_64
+    name: ${{ matrix.shard.name && format('Android / Termux x86_64 / {0}', matrix.shard.name) || 'Android / Termux x86_64' }}
     runs-on: ${{ fromJSON(inputs.linux-runner || '"ubuntu-24.04"') }}
     # Inner limits reserve at most 690s for SDK package installs (three 190s
     # attempts plus 120s of backoff), 600s for boot, and 2544s for sequential
@@ -73,7 +78,21 @@ jobs:
     # five minutes of outer headroom for checkout, downloads, host setup, and
     # runner overhead.
     timeout-minutes: 71
+    strategy:
+      fail-fast: false
+      matrix:
+        # The list needs no filtering, so it makes the matrix without a job of
+        # its own that every emulator would have to wait for. One nameless
+        # entry is the ordinary, unsharded job.
+        shard: ${{ fromJSON(inputs.test-shards || '[{"name":"","command":""}]') }}
     steps:
+      # Before any setup: a malformed list must not end in fewer tests.
+      - name: Validate test shards
+        if: inputs.test-shards != ''
+        uses: cgraf78/actions/.github/actions/test-shards@22bde4b38f9097fbf455a194e2c00d60d9d4418e
+        with:
+          shards: ${{ inputs.test-shards }}
+
       - name: Validate emulator CPU allocation
         shell: bash
         env:
@@ -188,7 +207,7 @@ jobs:
           DOTFILES_SHDEPS_UPDATE_POLICY: ${{ inputs.dotfiles-shdeps-update-policy }}
           PROFILES: ${{ inputs.profiles }}
           SETUP: ${{ inputs.setup }}
-          TERMUX_CI_COMMAND: ${{ inputs.command }}
+          TERMUX_CI_COMMAND: ${{ matrix.shard.command || inputs.command }}
           # The sandbox command gets the same tokens as host commands. A
           # caller command that installs dependencies there (dotfiles runs
           # `dot update` with its provider) otherwise shares GitHub's

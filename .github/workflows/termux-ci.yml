@@ -48,6 +48,11 @@ on:
         required: false
         type: string
         default: none
+      test-shards:
+        description: Optional JSON array of {"name", "command"} test shards. When set, one parallel emulator job per shard replaces command.
+        required: false
+        type: string
+        default: ""
       working-directory:
         description: Checkout-relative directory where the command should run.
         required: false
@@ -74,6 +79,7 @@ jobs:
       profiles: ${{ inputs.profiles }}
       rust-toolchain: ${{ inputs.rust-toolchain }}
       setup: ${{ inputs.setup }}
+      test-shards: ${{ inputs.test-shards }}
       working-directory: ${{ inputs.working-directory }}
     secrets:
       DEPENDENCY_GH_TOKEN: ${{ secrets.DEPENDENCY_GH_TOKEN }}
