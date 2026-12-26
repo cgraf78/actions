@@ -96,7 +96,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Install pinned WezTerm
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@43a62fa2ac0cfee111005864302385ef6d53b4c9
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@555004f616bf1b43c0588e51a5023139a2a43871
         with:
           matrix-name: ${{ matrix.name }}
           profiles: wezterm-pinned
@@ -206,7 +206,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@43a62fa2ac0cfee111005864302385ef6d53b4c9
+        uses: cgraf78/actions/.github/actions/rust-toolchain@555004f616bf1b43c0588e51a5023139a2a43871
         with:
           toolchain: stable
           targets: ${{ matrix.rust-target }}
@@ -285,7 +285,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify internal Actions sync
-        uses: cgraf78/actions/.github/actions/verify-consumer-sync@43a62fa2ac0cfee111005864302385ef6d53b4c9
+        uses: cgraf78/actions/.github/actions/verify-consumer-sync@555004f616bf1b43c0588e51a5023139a2a43871
 
       - name: Verify internal action implementations
         shell: bash
