@@ -186,7 +186,7 @@ jobs:
 
       - name: Install Rust
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/rust-toolchain@555004f616bf1b43c0588e51a5023139a2a43871
+        uses: cgraf78/actions/.github/actions/rust-toolchain@19ae34aa79cf6ff579148f58df003ca835e17b25
         with:
           toolchain: ${{ inputs.rust-toolchain }}
           components: clippy, rustfmt
@@ -268,7 +268,7 @@ jobs:
       - name: Install package smoke musl linker
         if: inputs.package-smoke-command != '' && inputs.package-smoke-musl-target != '' && inputs.package-smoke-install-musl-tools
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/musl-build-prereqs@555004f616bf1b43c0588e51a5023139a2a43871
+        uses: cgraf78/actions/.github/actions/musl-build-prereqs@19ae34aa79cf6ff579148f58df003ca835e17b25
 
       - name: Prepare package smoke
         if: inputs.package-smoke-command != '' && inputs.package-smoke-setup-command != ''
@@ -324,7 +324,7 @@ jobs:
       - name: Install minimum supported Rust
         if: inputs.msrv-toolchain != '' && inputs.msrv-command != ''
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/rust-toolchain@555004f616bf1b43c0588e51a5023139a2a43871
+        uses: cgraf78/actions/.github/actions/rust-toolchain@19ae34aa79cf6ff579148f58df003ca835e17b25
         with:
           toolchain: ${{ inputs.msrv-toolchain }}
 
@@ -345,7 +345,7 @@ jobs:
       # its settings. For Rust files the formatting command above decides.
       - name: Check changed files with Checkrun
         if: ${{ inputs.checkrun }}
-        uses: cgraf78/actions/.github/actions/checkrun@555004f616bf1b43c0588e51a5023139a2a43871
+        uses: cgraf78/actions/.github/actions/checkrun@19ae34aa79cf6ff579148f58df003ca835e17b25
 
   rustsec:
     name: RustSec advisory audit
@@ -370,7 +370,7 @@ jobs:
 
       - name: Install Rust
         timeout-minutes: 10
-        uses: cgraf78/actions/.github/actions/rust-toolchain@555004f616bf1b43c0588e51a5023139a2a43871
+        uses: cgraf78/actions/.github/actions/rust-toolchain@19ae34aa79cf6ff579148f58df003ca835e17b25
         with:
           toolchain: ${{ inputs.rust-toolchain }}
 
@@ -472,13 +472,13 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@555004f616bf1b43c0588e51a5023139a2a43871
+        uses: cgraf78/actions/.github/actions/rust-toolchain@19ae34aa79cf6ff579148f58df003ca835e17b25
         with:
           toolchain: ${{ inputs.rust-toolchain }}
           targets: aarch64-linux-android
 
       - name: Configure Android NDK toolchain
-        uses: cgraf78/actions/.github/actions/android-rust-toolchain@555004f616bf1b43c0588e51a5023139a2a43871
+        uses: cgraf78/actions/.github/actions/android-rust-toolchain@19ae34aa79cf6ff579148f58df003ca835e17b25
 
       - name: Build and smoke Android package
         shell: bash
@@ -557,7 +557,7 @@ jobs:
     steps:
       - name: Record that macOS passed
         continue-on-error: true
-        uses: cgraf78/actions/.github/actions/record-macos-proof@555004f616bf1b43c0588e51a5023139a2a43871
+        uses: cgraf78/actions/.github/actions/record-macos-proof@19ae34aa79cf6ff579148f58df003ca835e17b25
         with:
           kind: rust-ci
           caller-inputs: ${{ toJSON(inputs) }}
