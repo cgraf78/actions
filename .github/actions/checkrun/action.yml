@@ -1,0 +1,50 @@
+name: Check changed files with Checkrun
+description: Fail when a file that this pull request or push changed is not formatted or has a lint finding.
+
+runs:
+  using: composite
+  steps:
+    - name: List changed files
+      id: files
+      shell: bash
+      env:
+        # Only a push names the commit that the branch was at before.
+        BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+      run: '"$GITHUB_ACTION_PATH/run.sh" files'
+
+    - name: Fetch Checkrun and its rules
+      id: sources
+      if: steps.files.outputs.ready == 'true'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/run.sh" sources'
+
+    # The cache only saves time: this action warns when its service is down.
+    - name: Cache Checkrun's tools
+      if: steps.sources.outputs.ready == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.sources.outputs.tools-path }}
+        key: ${{ steps.sources.outputs.tools-key }}
+
+    - name: Install pinned Mise
+      if: steps.sources.outputs.ready == 'true'
+      # The next step says so when this one failed.
+      continue-on-error: true
+      uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        version: 2026.7.11
+        install: false
+        cache: false
+
+    - name: Install Checkrun's tools
+      id: tools
+      if: steps.sources.outputs.ready == 'true'
+      shell: bash
+      env:
+        MISE_GITHUB_TOKEN: ${{ github.token }}
+      run: '"$GITHUB_ACTION_PATH/run.sh" tools'
+
+    - name: Check changed files
+      if: steps.tools.outputs.ready == 'true'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/run.sh" check'

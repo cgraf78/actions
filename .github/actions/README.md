@@ -15,6 +15,8 @@ this repo and by other `cgraf78` repositories.
 - `shell-ci-prereqs` installs shell test dependencies by profile and setup mode.
 - `shellcheck-inventory` validates a repository-owned typed inventory and runs
   ShellCheck over every reviewed program while excluding declared fixtures.
+- `checkrun` fails when a changed file is unformatted or has a lint finding, by
+  the rules and locked tool versions of `dotfiles-dev`.
 - `rust-toolchain` installs Rust. For `stable` it uses the exact release in the
   caller's `ci/rust-toolchain.toml`, if there is one.
 - `rust-ci-prereqs` installs Rust CI prerequisites that are not handled by

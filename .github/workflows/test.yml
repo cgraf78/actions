@@ -376,6 +376,9 @@ jobs:
         shell: bash
         run: test/shellcheck-action-test
 
+      - name: Test Checkrun action
+        run: test/checkrun-action-test
+
       - name: Test public dotfiles dependencies
         shell: bash
         run: test/dotfiles-public-deps-test
