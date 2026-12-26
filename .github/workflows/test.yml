@@ -112,6 +112,7 @@ jobs:
     uses: ./.github/workflows/rust-ci.yml
     with:
       matrix-set: auto
+      checkrun: true
       working-directory: test/fixtures/rust-smoke
       # Exercise the sharded platform path live: each platform must run both
       # named shards as separate jobs.

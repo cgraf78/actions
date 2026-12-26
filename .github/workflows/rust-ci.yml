@@ -78,6 +78,11 @@ on:
         required: false
         type: string
         default: cargo build --release --locked
+      checkrun:
+        description: Also fail the Ubuntu quality gate when Checkrun finds a changed file unformatted or has a finding in it.
+        required: false
+        type: boolean
+        default: false
       doc-command:
         description: Documentation command for the Ubuntu quality gate. Empty disables it.
         required: false
@@ -173,6 +178,8 @@ jobs:
           GIT_CONFIG_VALUE_0: main
         with:
           persist-credentials: false
+          # Checkrun compares with the commit before.
+          fetch-depth: ${{ inputs.checkrun && 2 || 1 }}
 
       - name: Mark workspace as safe for git
         run: git config --global --add safe.directory "$(pwd)"
@@ -309,10 +316,11 @@ jobs:
           cd "$WORKING_DIRECTORY"
           eval "$DOC_COMMAND"
 
-      # Keep the MSRV switch last: rust-toolchain changes the default compiler
-      # for later steps. Running it after stable fmt, Clippy, packaging, and
-      # docs gives callers one optional compatibility check without duplicating
-      # the entire quality job or weakening the existing required check.
+      # Keep the MSRV switch behind all other uses of Rust: rust-toolchain
+      # changes the default compiler for later steps. Running it after stable
+      # fmt, Clippy, packaging, and docs gives callers one optional
+      # compatibility check without duplicating the entire quality job or
+      # weakening the existing required check.
       - name: Install minimum supported Rust
         if: inputs.msrv-toolchain != '' && inputs.msrv-command != ''
         timeout-minutes: 10
@@ -332,6 +340,12 @@ jobs:
         run: |-
           cd "$WORKING_DIRECTORY"
           eval "$MSRV_COMMAND"
+
+      # Last, because it installs Mise, and no command of the caller should see
+      # its settings. For Rust files the formatting command above decides.
+      - name: Check changed files with Checkrun
+        if: ${{ inputs.checkrun }}
+        uses: cgraf78/actions/.github/actions/checkrun@555004f616bf1b43c0588e51a5023139a2a43871
 
   rustsec:
     name: RustSec advisory audit
