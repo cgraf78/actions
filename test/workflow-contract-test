@@ -1199,7 +1199,7 @@ contracts() {
   check '.jobs.required.if == "${{ always() }}"' shell-ci.yml
   check '.jobs.required.needs | join(",") == "platforms,shellcheck,termux"' shell-ci.yml
   check '.jobs.required.env.PLATFORMS_RESULT == "${{ needs.platforms.result }}"' shell-ci.yml
-  check '.jobs.required.env.SHELLCHECK_ENABLED == "${{ inputs.shellcheck-inventory-path != '"'"''"'"' }}"' shell-ci.yml
+  check '.jobs.required.env.SHELLCHECK_ENABLED == "${{ inputs.shellcheck-inventory-path != '"'"''"'"' || inputs.checkrun }}"' shell-ci.yml
   check '.jobs.required.env.SHELLCHECK_RESULT == "${{ needs.shellcheck.result }}"' shell-ci.yml
   check '.jobs.required.env.TERMUX_RESULT == "${{ needs.termux.result }}"' shell-ci.yml
   check '.jobs.required.steps[0].run | contains("test \"$PLATFORMS_RESULT\" = success")' shell-ci.yml
@@ -1224,7 +1224,7 @@ contracts() {
   check '.on.workflow_call.inputs.dotfiles-provider.type == "boolean"' shell-ci.yml
   check '.jobs.platforms.with.dotfiles-provider == "${{ inputs.dotfiles-provider }}"' shell-ci.yml
   check '.jobs.shellcheck.name == "ShellCheck"' shell-ci.yml
-  check '.jobs.shellcheck.if == "${{ inputs.shellcheck-inventory-path != '"'"''"'"' }}"' shell-ci.yml
+  check '.jobs.shellcheck.if == "${{ inputs.shellcheck-inventory-path != '"'"''"'"' || inputs.checkrun }}"' shell-ci.yml
   check ".jobs.shellcheck.runs-on == $(jq -Rn --arg value "$linux_default" '$value')" shell-ci.yml
   check '.jobs.shellcheck.timeout-minutes == 25' shell-ci.yml
   check '.jobs.shellcheck.steps[] | select(.name == "Install ShellCheck prerequisites")."timeout-minutes" == 20' shell-ci.yml
@@ -1235,6 +1235,12 @@ contracts() {
   check '.jobs.shellcheck.steps[] | select((.uses // "") | test("^actions/checkout@[0-9a-f]{40}$")).with."persist-credentials" == false' shell-ci.yml
   check ".jobs.shellcheck.steps[] | select(.name == \"Validate and lint shell inventory\").uses == \"cgraf78/actions/.github/actions/shellcheck-inventory@$actions_lock\"" shell-ci.yml
   check '.jobs.shellcheck.steps[] | select(.name == "Validate and lint shell inventory").with."inventory-path" == "${{ inputs.shellcheck-inventory-path }}"' shell-ci.yml
+  check '.jobs.shellcheck.steps[] | select(.name == "Validate and lint shell inventory").if == "${{ inputs.shellcheck-inventory-path != '"'"''"'"' }}"' shell-ci.yml
+  check '.on.workflow_call.inputs.checkrun.type == "boolean"' shell-ci.yml
+  check '.on.workflow_call.inputs.checkrun.default == false' shell-ci.yml
+  check '.jobs.shellcheck.steps[] | select((.uses // "") | test("^actions/checkout@")).with."fetch-depth" == "${{ inputs.checkrun && 2 || 1 }}"' shell-ci.yml
+  check '.jobs.shellcheck.steps[-1].if == "${{ inputs.checkrun }}"' shell-ci.yml
+  check ".jobs.shellcheck.steps[-1].uses == \"cgraf78/actions/.github/actions/checkrun@$actions_lock\"" shell-ci.yml
   check '.jobs.shellcheck.steps[] | select(.name == "Validate and lint shell inventory").with."exclude-codes" == "${{ inputs.shellcheck-exclude-codes }}"' shell-ci.yml
   check '.jobs.termux.if == null' shell-ci.yml
   check '.jobs.termux.uses == "./.github/workflows/termux-ci.yml"' shell-ci.yml
@@ -1604,6 +1610,7 @@ contracts() {
   check '.jobs.wezterm-smoke.steps[] | select(.name == "Install pinned WezTerm").with.profiles == "wezterm-pinned"' test.yml
   check '.jobs.wezterm-smoke.steps[] | select(.name == "Install pinned WezTerm").with."matrix-name" == "${{ matrix.name }}"' test.yml
   check ".jobs.wezterm-smoke.steps[] | select(.name == \"Install pinned WezTerm\").uses == \"cgraf78/actions/.github/actions/shell-ci-prereqs@$actions_lock\"" test.yml
+  check '.jobs.quality.steps[] | select(.name == "Test Checkrun action").run == "test/checkrun-action-test"' test.yml
   check '.jobs.quality.steps[] | select(.name == "Test shared ShellCheck inventory action").run == "test/shellcheck-action-test"' test.yml
   check '.jobs.quality.steps[] | select(.name == "Test third-party uses pin policy").run == "test/uses-pin-policy-test"' test.yml
   check '.jobs.quality.steps[] | select(.name == "Test consumer synchronization").run == "test/consumer-sync-test"' test.yml
