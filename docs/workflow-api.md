@@ -353,6 +353,32 @@ action invocation without changing direct ShellCheck behavior elsewhere.
 Discovery also examines nonignored, untracked files; run the action before
 generating scripts or add intentional build output to `.gitignore`.
 
+## Checkrun Action
+
+The `checkrun` composite action checks the files that a pull request or a push
+changed, as the commit hook does on an installed machine. It is for commits that
+were made elsewhere. A file that is unformatted or has a finding fails the job.
+The error names the files and the command: `checkrun format FILE` formats them,
+`checkrun lint FILE` shows the findings again.
+
+- The rules, the ignore lists and the locked tool versions come from the newest
+  `cgraf78/dotfiles-dev`, and Checkrun from its own `main`, as on every installed
+  machine. Generated and vendored files stay out by the same ignore lists.
+- Only changed files count, so a new tool version cannot fail a change that did
+  not touch the file. The checkout needs `fetch-depth: 2`. Of a push with several
+  commits, only the last one is checked when the branch is new or the repository
+  is private, because the step has no credentials to fetch the older one. A
+  notice says so. Links are skipped.
+- A download is tried three times. If it still fails, the run gets a warning that
+  the check was skipped, and stays green. A lock file that cannot be installed
+  gives the same warning.
+- Only locked tools judge a file, besides plain syntax checks such as `zsh -n`.
+  Rust and C formatting and systemd units are not checked, and the log says so. A
+  tool that is missing or a formatter that fails gives a warning. Schemas are not
+  checked.
+
+Shell CI runs it in the ShellCheck job when the caller sets `checkrun: true`.
+
 ## Common Contracts
 
 ### Command Inputs
@@ -594,6 +620,7 @@ test that every suite is in exactly one part.
 | `profiles`            | `""`     | Comma-separated prerequisite profiles used by conventional platforms and Termux.   |
 | `shellcheck-inventory-path` | `""` | Repository-relative typed inventory for one Ubuntu ShellCheck gate. Empty disables it. |
 | `shellcheck-exclude-codes` | `""` | Validated comma-separated ShellCheck codes excluded from the shared lint invocation. |
+| `checkrun` | `false` | Also check the changed files with the [`checkrun`](#checkrun-action) action, in the ShellCheck job. |
 | `matrix-set`          | `auto`   | Platform matrix policy. See [Matrix Sets](#matrix-sets).                           |
 | `macos-on-main`       | `always` | Whether a push to the default branch repeats macOS. See [macOS on the Default Branch](#macos-on-the-default-branch). |
 | `linux-runner`        | `""`     | JSON runner label string or label array for every Linux job; empty retains hosted defaults. |

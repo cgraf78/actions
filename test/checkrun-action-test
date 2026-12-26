@@ -1,0 +1,334 @@
+#!/usr/bin/env bash
+# The Checkrun action with stand-ins for the network, Mise and Checkrun.
+
+set -euo pipefail
+
+root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+run=$root/.github/actions/checkrun/run.sh
+action=$root/.github/actions/checkrun/action.yml
+
+fail() {
+  printf 'checkrun-action-test: %s\n' "$*" >&2
+  exit 1
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+# shellcheck source=test/fixture-env.sh
+. "$root/test/fixture-env.sh"
+actions_fixture_path "$tmp" || exit "$?"
+actions_fixture_git "$tmp" || exit "$?"
+git config --global user.name Test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+
+# What `git clone` brings: a Checkrun that calls a line `BAD` a finding, formats
+# `x=1`, and has these tools besides the locked one: rustfmt formats `.rs`,
+# systemd-analyze lints `.service`, zsh `.zsh`, and nothing is there for `.lack`.
+checkrun=$tmp/remote/checkrun rules=$tmp/remote/dotfiles-dev
+mkdir -p "$checkrun/bin" "$rules/home/.config/mise" "$rules/home/.config/checkrun" "$tmp/bin"
+cat >"$checkrun/bin/checkrun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+command=$1
+shift
+printf '%s config=%s schema=%s path=%s\n' "$command" "$CHECKRUN_CONFIG_DIR" "$CHECKRUN_SCHEMA_LINT" \
+  "$PATH" >>"$CALLS"
+case $command in
+  explain)
+    [ -z "${EXPLAIN_FAILS:-}" ] || exit 1
+    for file; do
+      [[ "$file" == --* ]] && continue
+      format=$MISE_DATA_DIR/ruff lint=$MISE_DATA_DIR/typos
+      case $file in
+        *.rs) format=/usr/bin/rustfmt ;;
+        *.service) lint=/usr/bin/systemd-analyze ;;
+        *.zsh) lint=/usr/bin/zsh ;;
+        *.lack) format='' lint='' ;;
+      esac
+      jq -n --arg path "$file" --arg format "$format" --arg lint "$lint" '
+        def tool: {availability: {executables: [{name: (sub(".*/"; "")), path: (if . == "" then null else . end)}]}};
+        {path: $path, format: {tools: [$format | tool]},
+          lint: {tools: [$lint | tool], crossCuttingTools: [{availability: {executables: []}}]}}'
+    done | jq -s .
+    ;;
+  lint)
+    json=
+    [ "$1" != --json ] || { json=1 && shift; }
+    mapfile -d '' -t files <"$2"
+    if [ -n "$json" ]; then
+      grep -l BAD "${files[@]}" | jq -cR '{path: .}'
+      exit 1
+    fi
+    printf 'lint: %s\n' "${files[@]##*/}"
+    [[ "${files[*]}" != *.lack* ]] || printf 'checkrun: not found, so not run: othertool (1 file)\n' >&2
+    [[ "${files[*]}" != *.service* ]] || systemd-analyze || exit 1
+    ! grep -n BAD "${files[@]}"
+    ;;
+  format)
+    shift
+    printf 'format: %s\n' "${@##*/}"
+    [[ "$*" != *.lack* ]] || printf 'checkrun: not found, so not run: othertool (1 file)\n' >&2
+    [ -z "${FORMAT_FAILS:-}" ] || exit 2
+    [ -z "${FORMATTER_CRASHES:-}" ] || {
+      printf 'ruff: Segmentation fault\n' >&2
+      exit 0
+    }
+    sed -i 's/x=1/x = 1/' "$@"
+    ;;
+esac
+EOF
+chmod +x "$checkrun/bin/checkrun"
+cat >"$rules/home/.config/mise/config.toml" <<'EOF'
+[tools]
+"aqua:astral-sh/ruff" = "latest"
+"aqua:LuaLS/lua-language-server" = "latest"
+"github:some/tool" = { version = "1", os = ["linux"] }
+EOF
+printf 'lock\n' >"$rules/home/.config/mise/mise.lock"
+for repo in "$checkrun" "$rules"; do
+  git -C "$repo" init --quiet
+  git -C "$repo" add .
+  git -C "$repo" commit --quiet -m source
+done
+real_git=$(command -v git)
+cat >"$tmp/bin/git" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = clone ]; then
+  printf 'clone\n' >>"\$CALLS"
+  [ -z "\${CLONE_FAILS:-}" ] || exit 128
+  exec "$real_git" clone --quiet "$tmp/remote/\$(basename "\${@: -2:1}")" "\${@: -1}"
+fi
+[ "\$1" != diff ] || [ -z "\${DIFF_FAILS:-}" ] || exit 128
+exec "$real_git" "\$@"
+EOF
+cat >"$tmp/bin/mise" <<'EOF'
+#!/usr/bin/env bash
+printf 'mise %s in %s locked=%s\n' "$*" "${PWD##*/}" "${MISE_LOCKED:-}" >>"$CALLS"
+case $1 in
+  install)
+    [ -z "${MISE_FAILS:-}" ]
+    ;;
+  bin-paths) printf '%s\n' "$MISE_DATA_DIR/one" "$MISE_DATA_DIR/two" ;;
+esac
+EOF
+cat >"$tmp/bin/timeout" <<'EOF'
+#!/usr/bin/env bash
+printf 'timeout %s\n' "$1" >>"$CALLS"
+exec "${@:2}"
+EOF
+# On a runner this one judges a unit by the programs of the runner.
+printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/systemd-analyze"
+chmod +x "$tmp/bin/"*
+# A runner that lacks Mise, and one that lacks yq as well, whatever is here.
+mkdir "$tmp/no-mise" "$tmp/no-yq"
+for name in bash env dirname basename cat cut grep jq mkdir rm sha256sum sleep tr yq; do
+  ln -s "$(command -v "$name")" "$tmp/no-mise/$name"
+  [ "$name" = yq ] || ln -s "$(command -v "$name")" "$tmp/no-yq/$name"
+done
+
+export RUNNER_TEMP=$tmp/runner RUNNER_OS=Linux RUNNER_ARCH=X64 CHECKRUN_RETRY_DELAY=0
+export CALLS=$tmp/calls GITHUB_OUTPUT=$tmp/output GITHUB_STEP_SUMMARY=$tmp/summary
+mkdir "$RUNNER_TEMP"
+repo=$tmp/repo
+state=$RUNNER_TEMP/checkrun
+
+# Run one part in the repository, with $1 as the expected status.
+part() {
+  local expected=$1 status=0
+  shift
+  : >"$CALLS"
+  : >"$GITHUB_OUTPUT"
+  : >"$GITHUB_STEP_SUMMARY"
+  text=$(cd "${CHECKOUT:-$repo}" && PATH="${ONLY:-$tmp/bin:$PATH}" "$run" "$@" 2>&1) || status=$?
+  [ "$status" -eq "$expected" ] || fail "$*: expected $expected, got $status: $text"
+}
+has() { [[ "$text" == *"$1"* ]] || fail "expected '$1' in: $text"; }
+hasnt() { [[ "$text" != *"$1"* ]] || fail "unexpected '$1' in: $text"; }
+ready() { grep -qx 'ready=true' "$GITHUB_OUTPUT" || fail "$1: not ready: $text"; }
+stopped() { ! grep -q 'ready' "$GITHUB_OUTPUT" || fail "$1: goes on"; }
+changed() {
+  local list
+  list=$(tr '\0' ' ' <"$state/changed")
+  list=${list//"${CHECKOUT:-$repo}/"/}
+  [ "$list" = "$1" ] || fail "changed files: expected '$1', got '$list'"
+}
+commit() {
+  git -C "$repo" add --all
+  git -C "$repo" commit --quiet --allow-empty -m "$1"
+}
+
+# Which files count.
+git init --quiet "$repo"
+printf 'x = 1\n' >"$repo/old.py"
+printf 'x = 1\n' >"$repo/gone.py"
+commit first
+part 0 files
+ready "the first commit"
+changed "gone.py old.py "
+first=$(git -C "$repo" rev-parse HEAD)
+commit empty
+part 0 files
+stopped "nothing changed"
+printf 'x = 2\n' >"$repo/a file.py"
+rm "$repo/gone.py"
+commit second
+part 0 files
+changed "a file.py "
+printf 'x = 3\n' >"$repo/third.py"
+commit third
+part 0 files
+changed "third.py "
+BEFORE=$first part 0 files
+changed "a file.py third.py "
+BEFORE=0000000000000000000000000000000000000000 part 0 files
+changed "third.py "
+has "Only the last commit"
+git -C "$repo" config uploadpack.allowAnySHA1InWant true
+git clone --quiet --depth=2 "file://$repo" "$tmp/shallow"
+CHECKOUT=$tmp/shallow BEFORE=$first part 0 files
+CHECKOUT=$tmp/shallow changed "a file.py third.py "
+hasnt "Only the last commit"
+BEFORE=1111111111111111111111111111111111111111 part 0 files
+changed "third.py "
+has "Only the last commit"
+git -C "$repo" checkout --quiet -b topic "$first"
+printf 'x = 4\n' >"$repo/topic.py"
+commit topic
+git -C "$repo" checkout --quiet main
+git -C "$repo" merge --quiet --no-ff -m merge topic
+part 0 files
+changed "topic.py "
+printf 'x=1\n' >"$tmp/outside.py"
+ln -s "$tmp/outside.py" "$repo/link.py"
+commit link
+part 0 files
+stopped "only a link changed"
+git -C "$repo" update-index --add --cacheinfo "160000,$first,module"
+mkdir "$repo/module"
+git -C "$repo" commit --quiet -m module
+part 0 files
+stopped "only a submodule changed"
+git -C "$repo" rm --quiet --cached module
+rmdir "$repo/module"
+commit "no module"
+DIFF_FAILS=1 part 128 files
+
+# Downloads: three tries, then a warning and no failure.
+part 0 sources
+part 0 sources
+ready "sources, once more"
+[ "$(grep -c '^timeout' "$CALLS")" -eq 2 ] || fail "a clone can hang"
+part 0 tools
+ready "tools"
+grep -q '^timeout' "$CALLS" || fail "an installation can hang"
+grep -qx 'mise install --locked aqua:astral-sh/ruff github:some/tool in sources locked=1' "$CALLS" ||
+  fail "wrong tools: $(cat "$CALLS")"
+for failure in CLONE_FAILS:sources:clone MISE_FAILS:tools:install; do
+  IFS=: read -r variable name call <<<"$failure"
+  if [ "$name" = tools ]; then part 0 sources; fi
+  export "$variable=1"
+  part 0 "$name"
+  unset "$variable"
+  stopped "$name failed"
+  has "::warning title=Checkrun was skipped::"
+  grep -q 'were not checked' "$GITHUB_STEP_SUMMARY" || fail "$name: no summary"
+  [ "$(grep -c "$call" "$CALLS")" -eq 3 ] || fail "$name: not tried three times"
+done
+part 0 sources
+ONLY=$tmp/no-mise part 0 tools
+stopped "no Mise"
+has "Mise could not be downloaded"
+ONLY=$tmp/no-yq part 0 tools
+stopped "no yq"
+has "has no yq"
+part 0 tools
+
+# The check itself.
+try() {
+  local status=$1
+  commit files
+  part 0 files
+  part "$status" check
+}
+printf 'x = 5\n' >"$repo/good.py"
+try 0
+has "format: good.py"
+hasnt "::"
+grep -q "^lint config=$state/sources/dotfiles-dev/home/.config/checkrun schema=/bin/true path=" "$CALLS" ||
+  fail "wrong rules: $(cat "$CALLS")"
+[ "$(grep -c "[=:]$state/mise/one:$state/mise/two:$tmp/bin:" "$CALLS")" -eq 3 ] ||
+  fail "the locked tools do not come first: $(cat "$CALLS")"
+
+printf 'x=1\n' >"$repo/bad one.py"
+printf 'x=1\n' >"$repo/two.py"
+try 1
+has "+x = 1"
+has "::error title=Checkrun::Not formatted. To fix it: checkrun format bad\\ one.py two.py"
+[ -z "$(git -C "$repo" status --porcelain)" ] || fail "the checkout stays changed"
+
+printf 'x=1\n' >"$repo/-x.py"
+try 1
+has "To fix it: checkrun format -x.py"
+
+printf 'BAD\n' >"$repo/finding.py"
+printf 'x = 1\n' >"$repo/clean.py"
+try 1
+has "BAD"
+has "::error title=Checkrun::Lint findings, see the log. To see them: checkrun lint finding.py"
+hasnt "clean.py"$'\n'"::"
+hasnt "Not formatted"
+
+printf 'x = 6\n' >"$repo/good.py"
+FORMATTER_CRASHES=1 try 0
+has "Segmentation fault"
+has "::warning title=Checkrun::A formatter failed"
+printf 'x = 8\n' >"$repo/good.py"
+FORMAT_FAILS=1 try 1
+has "::error title=Checkrun::Checkrun could not format"
+printf 'x = 7\n' >"$repo/good.py"
+EXPLAIN_FAILS=1 try 1
+has "::error title=Checkrun::Checkrun could not plan the check"
+
+# A tool without a locked version does not judge, but the others still do.
+printf 'x=1\n' >"$repo/other.rs"
+try 0
+has "Not checked by rustfmt, whose version is not locked: "
+has "lint: other.rs"
+hasnt "format: other.rs"
+printf 'x = 1\n' >"$repo/unit.service"
+try 0
+has "Not checked by systemd-analyze, whose version is not locked: "
+printf 'BAD\n' >"$repo/unit.service"
+try 1
+has "checkrun lint unit.service"
+printf 'x = 1\n' >"$repo/a.zsh"
+try 0
+hasnt "Not checked"
+
+printf 'x = 1\n' >"$repo/a.lack"
+try 0
+hasnt "Not checked"
+hasnt "::error"
+has "::warning title=Checkrun::Not found, so not run: othertool (1 file)"
+
+# The steps hang together.
+yq -e '[.runs.steps[].id | select(. != null)] | join(" ") == "files sources tools"' "$action" >/dev/null ||
+  fail "unexpected step ids"
+for pair in "Fetch Checkrun and its rules:files" "Install pinned Mise:sources" \
+  "Install Checkrun's tools:sources" "Check changed files:tools"; do
+  NAME=${pair%:*} WANT="steps.${pair##*:}.outputs.ready == 'true'" \
+    yq -e '.runs.steps[] | select(.name == strenv(NAME)) | .if == strenv(WANT)' "$action" >/dev/null ||
+    fail "${pair%:*} does not wait for ${pair##*:}"
+done
+# shellcheck disable=SC2016 # The expression is literal.
+WANT='${{ github.event_name == '"'push'"' && github.event.before || '"''"' }}' \
+  yq -e '.runs.steps[] | select(.id == "files") | .env.BEFORE == strenv(WANT)' "$action" >/dev/null ||
+  fail "a push does not say where it began"
+yq -e '.runs.steps[] | select(.name == "Install pinned Mise") | .continue-on-error == true' "$action" \
+  >/dev/null || fail "a failed Mise download fails the job"
+# shellcheck disable=SC2016 # yq must reject literal Actions expression syntax.
+yq -e '[.runs.steps[] | select(.run != null) | .run | contains("${{")] | any | not' "$action" >/dev/null ||
+  fail "an expression is part of a shell source"
+
+printf 'checkrun-action-test: ok\n'

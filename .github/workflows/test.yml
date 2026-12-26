@@ -62,6 +62,7 @@ jobs:
       matrix-set: full
       profiles: base,procps,python,tmux-pinned
       shellcheck-inventory-path: .github/shellcheck-files.txt
+      checkrun: true
       test-command: |
         python3 -c 'import tomllib'
         test "$(command -v tmux)" = "$CI_TMUX_PINNED_BIN"
@@ -96,7 +97,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Install pinned WezTerm
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@43a62fa2ac0cfee111005864302385ef6d53b4c9
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@555004f616bf1b43c0588e51a5023139a2a43871
         with:
           matrix-name: ${{ matrix.name }}
           profiles: wezterm-pinned
@@ -206,7 +207,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@43a62fa2ac0cfee111005864302385ef6d53b4c9
+        uses: cgraf78/actions/.github/actions/rust-toolchain@555004f616bf1b43c0588e51a5023139a2a43871
         with:
           toolchain: stable
           targets: ${{ matrix.rust-target }}
@@ -285,7 +286,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify internal Actions sync
-        uses: cgraf78/actions/.github/actions/verify-consumer-sync@43a62fa2ac0cfee111005864302385ef6d53b4c9
+        uses: cgraf78/actions/.github/actions/verify-consumer-sync@555004f616bf1b43c0588e51a5023139a2a43871
 
       - name: Verify internal action implementations
         shell: bash
@@ -375,6 +376,9 @@ jobs:
       - name: Test shared ShellCheck inventory action
         shell: bash
         run: test/shellcheck-action-test
+
+      - name: Test Checkrun action
+        run: test/checkrun-action-test
 
       - name: Test public dotfiles dependencies
         shell: bash
