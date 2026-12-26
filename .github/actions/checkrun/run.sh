@@ -59,6 +59,8 @@ download() {
 list_files() {
   local base count=0 file
   mkdir -p "$state"
+  # What earlier steps did to tracked files is not part of the change.
+  git checkout --quiet HEAD -- .
   # The first parent is the target branch in the merge commit of a pull request,
   # and the commit before a squash merge.
   if ! base=$(git rev-parse --verify --quiet 'HEAD^1'); then

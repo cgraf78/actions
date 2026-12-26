@@ -369,6 +369,8 @@ The error names the files and the command: `checkrun format FILE` formats them,
   commits, only the last one is checked when the branch is new or the repository
   is private, because the step has no credentials to fetch the older one. A
   notice says so. Links are skipped.
+- It checks the commit: tracked files that an earlier step changed are put back
+  first. So let it be the last step of its job.
 - A download is tried three times. If it still fails, the run gets a warning that
   the check was skipped, and stays green. A lock file that cannot be installed
   gives the same warning.
@@ -377,7 +379,9 @@ The error names the files and the command: `checkrun format FILE` formats them,
   tool that is missing or a formatter that fails gives a warning. Schemas are not
   checked.
 
-Shell CI runs it in the ShellCheck job when the caller sets `checkrun: true`.
+Shell CI runs it in the ShellCheck job when the caller sets `checkrun: true`, and
+Rust CI as the last step of the Ubuntu quality job. A repository that calls both
+sets it for Shell CI only.
 
 ## Common Contracts
 
@@ -852,6 +856,7 @@ Ubuntu quality gate.
 | `fmt-command`                 | `cargo fmt --check`                                                 | Ubuntu quality formatting command. Empty disables the step.                                                         |
 | `clippy-command`              | `cargo clippy --locked --all-targets --all-features -- -D warnings` | Ubuntu quality lint command. Empty disables the step.                                                               |
 | `build-command`               | `cargo build --release --locked`                                    | Ubuntu quality build command. Empty disables the step.                                                              |
+| `checkrun` | `false` | Also check the changed files with the [`checkrun`](#checkrun-action) action, in the Ubuntu quality job. |
 | `doc-command`                 | `RUSTDOCFLAGS='-D missing-docs' cargo doc --locked --no-deps`       | Ubuntu quality docs command. Empty disables the step.                                                               |
 | `audit-command`               | `cargo audit --file Cargo.lock`                                     | RustSec command run on every CI event. Empty disables the advisory job.                                             |
 | `package-smoke-musl-target`   | `""`                                                                | Rust musl target to add before package smoke. Empty disables target preparation.                                               |

@@ -271,6 +271,19 @@ printf 'x=1\n' >"$repo/-x.py"
 try 1
 has "To fix it: checkrun format -x.py"
 
+# Earlier steps of a job can change, stage and delete tracked files.
+printf 'x = 9\n' >"$repo/good.py"
+printf 'x = 9\n' >"$repo/deleted.py"
+commit files
+printf 'x=1\n' >"$repo/good.py"
+printf 'x=1\n' >"$repo/old.py"
+git -C "$repo" add old.py
+rm "$repo/deleted.py"
+part 0 files
+changed "deleted.py good.py "
+part 0 check
+hasnt "Not formatted"
+
 printf 'BAD\n' >"$repo/finding.py"
 printf 'x = 1\n' >"$repo/clean.py"
 try 1

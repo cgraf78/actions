@@ -1420,6 +1420,11 @@ contracts() {
   check '.jobs.required.steps[0].run | contains("test \"$ANDROID_PACKAGE_RESULT\" = success")' rust-ci.yml
   check '.jobs.required.steps[0].run | contains("test \"$TERMUX_RESULT\" = success")' rust-ci.yml
   check '.jobs.quality."timeout-minutes" == 180' rust-ci.yml
+  check '.on.workflow_call.inputs.checkrun.type == "boolean"' rust-ci.yml
+  check '.on.workflow_call.inputs.checkrun.default == false' rust-ci.yml
+  check '.jobs.quality.steps[] | select((.uses // "") | test("^actions/checkout@")).with."fetch-depth" == "${{ inputs.checkrun && 2 || 1 }}"' rust-ci.yml
+  check '.jobs.quality.steps[-1].if == "${{ inputs.checkrun }}"' rust-ci.yml
+  check ".jobs.quality.steps[-1].uses == \"cgraf78/actions/.github/actions/checkrun@$actions_lock\"" rust-ci.yml
   check '.jobs.quality.steps[] | select(.name == "Install Rust")."timeout-minutes" == 10' rust-ci.yml
   check '.jobs.quality.steps[] | select(.name == "Run repo setup")."timeout-minutes" == 15' rust-ci.yml
   check '.jobs.quality.steps[] | select(.name == "Add package smoke Rust target")."timeout-minutes" == 5' rust-ci.yml
