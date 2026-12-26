@@ -62,6 +62,7 @@ jobs:
       matrix-set: full
       profiles: base,procps,python,tmux-pinned
       shellcheck-inventory-path: .github/shellcheck-files.txt
+      checkrun: true
       test-command: |
         python3 -c 'import tomllib'
         test "$(command -v tmux)" = "$CI_TMUX_PINNED_BIN"
