@@ -26,7 +26,7 @@ alongside its existing tests in the home worktree.
 | --- | --- |
 | `capability-fixture.sh` | `capability_fixture_create HOME OVERLAY NN-name.conf` writes the minimal Dot client config, an empty owner-only extension root, and one `sync=none` overlay descriptor. Executable for `--self-test`. |
 | `dot-release.sh` | `capability_dot_release_install DEST` resolves, downloads, checksum-verifies, and extracts one Dot release. Sourced, not executed. |
-| `github-release.sh` | `github_release_download REPO TAG ASSET OUTPUT [curl options...]` tries the public download URL first, which costs no API request. When that fails, it uses the GitHub REST asset if a token and jq are available, or else retries the public URL. Callers verify the downloaded bytes. Sourced, not executed. |
+| `github-release.sh` | `github_release_download REPO TAG ASSET OUTPUT [curl options...]` tries the public download URL first, which costs no API request. When that fails, it uses the GitHub REST asset if a token and jq are available. While GitHub fails or refuses, it repeats such rounds with growing waits for at most 240 seconds; a missing file fails at once. `github_raw_download REPO REF PATH OUTPUT [curl options...]` does the same for one file of a repository and needs no jq. Tests set `GITHUB_RELEASE_ROUND_WAITS` (default `2 5 15 45 90`) to an empty string for a single round. Callers verify the downloaded bytes. Sourced, not executed. |
 | `suite-inventory.sh` | `validate_suite_inventory ROOT INVENTORY SOURCE_ROOT` proves the declared suite list and the executable suites match, printing suite names. Executable for `--self-test`. |
 | `wait-github-state.sh` | `wait_github_state TIMEOUT INTERVAL COMMAND...` polls a GitHub-state predicate with a bounded deadline. Executable as a command or for `--self-test`. |
 | `workflow-contract.sh` | Repository-contract helpers for `test/workflow-test`: `fail`, `workflow_contract_init REPO` (repository identity), `workflow_contract_check_files` (canonical MIT `LICENSE`, `.gitignore`), `workflow_contract_check_inventory_programs` (no unlinted `fixture` rows), the remote public/MIT/default-branch predicate with its `--remote-predicate` dispatch and bounded poll, and the `test/run` invocation counter. Sourced, not executed. |
@@ -42,7 +42,8 @@ ShellCheck inventory. Each overlay keeps its own workflow-shape assertions.
 `capability_dot_release_install` reads `DOT_TEST_DOT_RELEASE_TAG` (default
 `latest`, resolved once through the anonymous `releases/latest` redirect,
 which costs no API request; when GitHub refuses it and a credential and `jq`
-are available, through the authenticated REST endpoint) and
+are available, through the authenticated REST endpoint; with the same rounds and
+waits as a download) and
 `DOT_TEST_DOT_RELEASE_REPO` (default `cgraf78/dot`). Capability CI floats to
 the newest release because the matrix images carry no Rust toolchain to build
 Dot from source; an explicit tag still selects that exact release.

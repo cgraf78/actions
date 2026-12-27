@@ -16,6 +16,17 @@ reset_profile_prereqs() {
   apk_pkgs=
 }
 
+jq_available() {
+  command -v jq >/dev/null 2>&1
+}
+
+# Whether a requested profile downloads a GitHub release after the packages.
+profile_downloads_release() {
+  has_profile tmux-pinned || has_profile tmux-floor-exact || has_profile wezterm-pinned ||
+    { has_profile tmux-floor && tmux_floor_builds_here; } ||
+    { has_profile shellcheck && [ "$MATRIX_NAME" = Ubuntu ]; }
+}
+
 collect_profile_prereqs() {
   # Profiles are capability-oriented. Repo-specific package boundaries belong
   # in named setup modes such as checkrun or dotfiles.
@@ -145,6 +156,15 @@ collect_profile_prereqs() {
     add_pkg arch_pkgs "shellcheck"
     add_pkg dnf_pkgs "ShellCheck"
     add_pkg apk_pkgs "shellcheck"
+  fi
+  # Without jq the release download cannot use its token: when GitHub refuses
+  # the runner's address, only waiting is left. The hosted runner images carry
+  # jq, the job containers do not.
+  if profile_downloads_release && ! has_profile jq && ! jq_available; then
+    add_pkg apt_pkgs "jq"
+    add_pkg arch_pkgs "jq"
+    add_pkg dnf_pkgs "jq"
+    add_pkg apk_pkgs "jq"
   fi
 }
 

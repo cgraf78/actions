@@ -134,25 +134,20 @@ capability_dot_release_extract() {
   fi
 }
 
-# Print the tag that the public "latest release" page redirects to.
-#
-# Args: $1 = repository's releases URL, $2.. = curl retry options
+# Read the tag that the public "latest release" page redirects to into `tag`.
 _capability_dot_release_redirect_tag() {
-  local releases=$1 response effective tag status=0
-  shift
-  response=$(curl -q -fsSIL -o /dev/null -w '%{http_code} %{url_effective}' \
-    --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 \
-    "$@" "$releases/latest") || status=$?
-  # Curl can report success when Retry-After exceeds the retry window even
-  # though the final response was an HTTP error.
-  case "$status:$response" in
-    0:2[0-9][0-9]\ *) effective=${response#* } ;;
-    *)
-      printf 'could not resolve the latest Dot release at %s (curl exit %s, HTTP %s)\n' \
-        "$releases" "$status" "${response%% *}" >&2
-      return 1
-      ;;
-  esac
+  local response effective
+  if response=$(_github_release_curl -fsSIL -o /dev/null \
+    -w '%{http_code} %{url_effective}' --connect-timeout 10 --max-time 30 \
+    "$releases/latest"); then
+    effective=${response#* }
+  else
+    # The second word here is the page, not the server's address.
+    _github_release_failed public "$?" "${response%% *}"
+    printf 'could not resolve the latest Dot release at %s (curl exit %s, HTTP %s)%s\n' \
+      "$releases" "$_github_release_status" "$_github_release_http" "$_github_release_server" >&2
+    return "$_github_release_status"
+  fi
   [[ $effective != "$releases" ]] || {
     echo "Dot repository has no releases yet: $releases" >&2
     return 1
@@ -162,76 +157,70 @@ _capability_dot_release_redirect_tag() {
     echo "unexpected latest-release redirect: $effective" >&2
     return 1
   }
-  printf '%s\n' "$tag"
+}
+
+# One round of the latest-tag lookup: the public redirect, then the API.
+_capability_dot_release_tag_round() {
+  local response status=0
+  if _github_release_ready public; then
+    _github_release_status=0
+    _capability_dot_release_redirect_tag && return 0 || status=$?
+    # An answer that is no tag is final.
+    [[ $_github_release_status != 0 ]] || return "$status"
+  fi
+  [[ -n $_github_release_api_route ]] && _github_release_ready api ||
+    return "$_github_release_status"
+  if response=$(_github_release_api application/vnd.github+json \
+    --connect-timeout 10 --max-time 30 --output "$_github_release_stage/latest" \
+    "https://api.github.com/repos/$repo/releases/latest"); then
+    tag=$(jq -er '.tag_name // empty' "$_github_release_stage/latest") || tag=
+    [[ $tag =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$ ]] || {
+      echo "unexpected latest-release tag from the GitHub API" >&2
+      _github_release_again=never
+      return 1
+    }
+    return 0
+  else
+    _github_release_failed api "$?" "$response"
+  fi
+  printf 'could not resolve the latest Dot release for %s (curl exit %s, HTTP %s) from %s\n' \
+    "$repo" "$_github_release_status" "$_github_release_http" "$_github_release_server" >&2
+  return "$_github_release_status"
 }
 
 # Print the repository's latest published Dot tag. The public redirect comes
-# first because it costs no API request; github-release.sh explains why. The
-# redirect shares GitHub's unauthenticated abuse limits across every parallel
-# matrix job on a runner address and answers 403 under load (dotfiles-nvim
-# scheduled run 51021911711, Fedora job), so with a GitHub credential and jq one
-# failure moves on to the authenticated REST endpoint. A repository-scoped
-# workflow token can be denied another repository, and only then is the redirect
-# tried again, now with retries; transport and server failures keep their own
-# status.
+# first because it costs no API request. It shares GitHub's unauthenticated
+# abuse limits across every parallel matrix job on a runner address and answers
+# 403 under load (dotfiles-nvim scheduled run 51021911711, Fedora job), so with
+# a GitHub credential and jq the authenticated REST endpoint is tried next.
+# github-release.sh owns the waits between such rounds.
 capability_dot_release_latest_tag() (
   # A subshell, so set +x cannot leak the credential into an xtrace log or
   # mutate the caller's shell options.
   set +x
-  local repo=${1:-} releases response tag status=0 token http body
+  local repo=${1:-} releases tag=
   [[ -n $repo ]] || {
     echo 'Dot latest-tag lookup is missing the repository' >&2
     return 1
   }
   _capability_dot_release_valid_repo "$repo" || return 1
+  # shellcheck source=./github-release.sh
+  . "$(dirname -- "${BASH_SOURCE[0]}")/github-release.sh" || return
   releases=https://github.com/$repo/releases
-  token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
-  # Reject config syntax and control bytes without imposing one token prefix,
-  # matching github-release.sh; an unusable credential means anonymous.
-  case $token in
-    *[!a-zA-Z0-9_.-]*) token= ;;
-  esac
-  if [[ -n $token ]] && command -v jq >/dev/null 2>&1; then
-    _capability_dot_release_redirect_tag "$releases" --retry 0 2>/dev/null &&
-      return 0
-    # Authorization goes to curl through stdin, never argv or a file, and
-    # -q keeps a host curlrc from changing the request. Retry bounds match
-    # github-release.sh, and like there curl's own growing delay applies.
-    response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
-      curl -q -fsS --config - --header 'Accept: application/vnd.github+json' \
-        --proto '=https' --proto-redir '=https' \
-        --connect-timeout 10 --max-time 30 \
-        --retry 4 --retry-max-time 60 --retry-all-errors \
-        -w '\n%{http_code}' \
-        "https://api.github.com/repos/$repo/releases/latest") || status=$?
-    http=${response##*$'\n'}
-    body=${response%$'\n'*}
-    # Curl can report success when Retry-After exceeds the retry window even
-    # though the final response was an HTTP error.
-    if [[ $status == 0 && $http == 2[0-9][0-9] ]]; then
-      tag=$(printf '%s' "$body" | jq -er '.tag_name // empty') || tag=
-      [[ $tag =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$ ]] || {
-        echo "unexpected latest-release tag from the GitHub API" >&2
-        return 1
-      }
-      printf '%s\n' "$tag"
-      return 0
-    fi
-    case "$status:$http" in
-      22:301 | 22:401 | 22:403 | 22:404 | 0:301 | 0:401 | 0:403 | 0:404)
-        printf 'GitHub release API access unavailable for %s (HTTP %s); trying anonymous lookup\n' \
-          "$repo" "$http" >&2
-        ;;
-      *)
-        printf 'could not resolve the latest Dot release for %s (curl exit %s, HTTP %s)\n' \
-          "$repo" "$status" "$http" >&2
-        return 1
-        ;;
-    esac
-    status=0
+  # shellcheck disable=SC2030 # The rounds below run inside this subshell.
+  _github_release_label="the latest release tag of $repo"
+  _github_release_http='' _github_release_server=''
+  _github_release_exit=1
+  _github_release_read_token
+  # shellcheck disable=SC2030 # As above.
+  _github_release_api_route=
+  if [[ -n $_github_release_token ]] && command -v jq >/dev/null 2>&1; then
+    _github_release_api_route=api
   fi
-  _capability_dot_release_redirect_tag "$releases" \
-    --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors
+  _github_release_stage=$(mktemp -d) || return
+  trap 'rm -rf -- "$_github_release_stage"' EXIT
+  _github_release_rounds _capability_dot_release_tag_round || return 1
+  printf '%s\n' "$tag"
 )
 
 # Download and verify a requested release into an empty DEST. Print its
@@ -262,14 +251,12 @@ capability_dot_release_stage() (
   tarball=dot-$tag-$platform.tar.gz
   sidecar=$tarball.sha256
   github_release_download "$repo" "$tag" "$tarball" "$scratch/$tarball" \
-    --connect-timeout 10 --max-time 120 --speed-limit 1024 --speed-time 30 \
-    --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors || {
+    --connect-timeout 10 --max-time 120 --speed-limit 1024 --speed-time 30 || {
       echo "could not download $tarball" >&2
       return 1
     }
   github_release_download "$repo" "$tag" "$sidecar" "$scratch/$sidecar" \
-    --connect-timeout 10 --max-time 60 --speed-limit 1024 --speed-time 30 \
-    --retry 2 --retry-delay 2 --retry-max-time 65 --retry-all-errors || {
+    --connect-timeout 10 --max-time 60 --speed-limit 1024 --speed-time 30 || {
       echo "could not download $sidecar" >&2
       return 1
     }

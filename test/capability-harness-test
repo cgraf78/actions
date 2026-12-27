@@ -56,6 +56,10 @@ fail() {
   fake_token=fixture-token
   case_url=https://github.com/owner/project/releases/download/v1/file%2Bname.tar
 
+  # One further round without a wait; the waits have their own cases below.
+  # shellcheck disable=SC2030 # This subshell owns its environment.
+  export GITHUB_RELEASE_ROUND_WAITS=0
+
   # shellcheck disable=SC2329 # The shared transport invokes this seam.
   curl() {
     local output='' url='' config='' arg
@@ -130,6 +134,7 @@ fail() {
 
   export MOCK_PUBLIC_REFUSALS=1
   diagnostics=$(
+    # shellcheck disable=SC2030 # Only this command substitution sees them.
     export GH_TOKEN=$fake_token GITHUB_TOKEN=other-fixture-token
     {
       set -x
@@ -138,18 +143,12 @@ fail() {
   )
   [[ $diagnostics != *"$fake_token"* && $(cat "$download") == verified ]] ||
     fail "authenticated transfer leaked credentials or returned unexpected bytes"
-  [[ $diagnostics == *'Public download of file+name.tar failed (curl exit 22, HTTP 403)'* ]] ||
+  [[ $diagnostics == *'No public download of file+name.tar (curl exit 22, HTTP 403)'* ]] ||
     fail "a refused public download was not reported"
   [[ $(cat "$log") == "$case_url
 https://api.github.com/repos/owner/project/releases/tags/v1
 https://api.github.com/repos/owner/project/releases/assets/81" ]] ||
     fail "a refused public download did not go to the REST asset at once"
-
-  # A fixed one-second delay gave up during outages of a few seconds.
-  lookup=$(grep -F '/releases/tags/v1' "$log.args")
-  [[ $lookup == *'--no-fail --retry 4 --retry-all-errors --retry-max-time 60 '* &&
-    $lookup != *'--retry-delay'* ]] ||
-    fail "release lookup does not outlast a short outage"
 
   GH_TOKEN=$fake_token MOCK_RELEASE_STATUS=404 run_download
   [[ $(cat "$download") == public && $(tail -n 1 "$log") == "$case_url" ]] ||
@@ -167,7 +166,7 @@ https://api.github.com/repos/owner/project/releases/assets/81" ]] ||
   [[ $(cat "$log") == "$case_url" ]] || fail "anonymous transfer used the REST API"
 
   rc=0
-  export MOCK_PUBLIC_REFUSALS=1
+  export MOCK_PUBLIC_REFUSALS=1 GITHUB_RELEASE_ROUND_WAITS=
   GH_TOKEN=$fake_token MOCK_ASSET_STATUS=503 run_download || rc=$?
   [[ $rc == 22 && $(tail -n 1 "$log") == https://api.github.com/repos/owner/project/releases/assets/81 ]] ||
     fail "exhausted transport failure was hidden by a public download"
@@ -186,6 +185,217 @@ https://api.github.com/repos/owner/project/releases/assets/81" ]] ||
   [[ $(cat "$download") == public ]] ||
     fail "failed transfer replaced previously published bytes"
 ) || fail 'GitHub release transport failed'
+
+# When a download waits, for how long, and when it gives up at once. The clock
+# belongs to the fixture, so that minutes of waiting cost nothing here.
+(
+  set -euo pipefail
+  # shellcheck source=capability-harness/github-release.sh
+  . "$harness/github-release.sh"
+  unset GH_TOKEN GITHUB_TOKEN GITHUB_RELEASE_ROUND_WAITS
+  rounds=$tmp/rounds one_asset='{"assets":[{"name":"tool.tar","id":7}]}' check_assets=''
+  mkdir "$rounds"
+
+  # shellcheck disable=SC2329 # The transport reads this clock.
+  date() { cat "$rounds/clock"; }
+  # shellcheck disable=SC2329 # The transport waits through this seam.
+  sleep() {
+    printf '%s ' "$1" >>"$rounds/sleeps"
+    printf '%s\n' "$(($(date) + $1))" >"$rounds/clock"
+  }
+  # Answer each request with the next line of its route's plan, repeating the
+  # last one: STATUS, or exit:CODE, then optional response headers separated by
+  # commas. A hang takes the whole --max-time.
+  # shellcheck disable=SC2329 # The transport invokes this seam.
+  curl() {
+    local url='' output='' headers='' config='' max='' route plan number status header
+    local -a answer_headers=()
+    while (($#)); do
+      case $1 in
+        --config)
+          config=$(cat); shift
+          ;;
+        --output)
+          output=$2; shift
+          ;;
+        --dump-header)
+          headers=$2; shift
+          ;;
+        --max-time)
+          max=$2; shift
+          ;;
+        https://*) url=$1 ;;
+      esac
+      shift
+    done
+    case $url in
+      https://api.github.com/*)
+        route=api
+        [[ $config == *'Bearer fixture-token'* ]] || return 90
+        ;;
+      *)
+        route=public
+        [[ -z $config ]] || return 91
+        ;;
+    esac
+    printf '%s %s %s\n' "$route" "$max" "$url" >>"$rounds/calls"
+    number=$(grep -c "^$route " "$rounds/calls")
+    plan=$(sed -n "${number}p" "$rounds/$route")
+    [[ -n $plan ]] || plan=$(tail -n 1 "$rounds/$route")
+    IFS=, read -r status plan <<<"$plan"
+    [[ -z $plan ]] || IFS=, read -ra answer_headers <<<"$plan"
+    # A lost connection leaves no headers. Otherwise a redirect came first;
+    # its headers must not count.
+    [[ $status != exit:* ]] || headers=/dev/null
+    printf 'HTTP/2 302\r\nretry-after: 77\r\n\r\nHTTP/2 %s\r\n' "$status" >"$headers"
+    for header in ${answer_headers[@]+"${answer_headers[@]}"}; do printf '%s\r\n' "$header" >>"$headers"; done
+    case $status in
+      200)
+        case $url in
+          */releases/tags/*) printf '%s' "${check_assets:-$one_asset}" >"$output" ;;
+          *) printf '%s bytes' "$route" >"$output" ;;
+        esac
+        printf '200 192.0.2.1'
+        ;;
+      exit:28)
+        printf '%s\n' "$(($(date) + max))" >"$rounds/clock"
+        printf '000 '
+        return 28
+        ;;
+      exit:*)
+        printf '000 '; return "${status#exit:}"
+        ;;
+      *)
+        printf 'error page' >"$output"
+        printf '%s 192.0.2.1' "$status"; return 22
+        ;;
+    esac
+  }
+
+  # check NAME STATUS "SLEEPS" BYTES PUBLIC-PLAN [API-PLAN]
+  check() {
+    local name=$1 want_rc=$2 want_sleeps=$3 want_bytes=$4 rc=0 bytes=''
+    printf '1000\n' >"$rounds/clock"
+    : >"$rounds/sleeps"
+    : >"$rounds/calls"
+    printf '%b' "$5" >"$rounds/public"
+    printf '%b' "${6:-500}" >"$rounds/api"
+    rm -f "$rounds/out"
+    if [[ ${check_raw:-} ]]; then
+      GH_TOKEN=${6:+fixture-token} github_raw_download owner/project abc123 "$check_raw" \
+        "$rounds/out" --connect-timeout 10 --max-time 60 2>"$rounds/err" || rc=$?
+    else
+      GH_TOKEN=${6:+fixture-token} github_release_download owner/project v1 tool.tar \
+        "$rounds/out" --connect-timeout 10 --max-time 60 2>"$rounds/err" || rc=$?
+    fi
+    [[ ! -e $rounds/out ]] || bytes=$(cat "$rounds/out")
+    [[ $rc == "$want_rc" && $(cat "$rounds/sleeps") == "$want_sleeps" && $bytes == "$want_bytes" ]] ||
+      fail "$name: exit $rc, waits '$(cat "$rounds/sleeps")', bytes '$bytes': $(cat "$rounds/err")"
+    if [[ $want_rc != 0 && ${want_gave_up:-true} == true ]]; then
+      [[ $(tail -n 1 "$rounds/err") == "infra-wait: GitHub download of ${check_raw:+owner/project/}${check_raw:-tool.tar} used up its waits (exit $rc)" ]] ||
+        fail "$name: the last line does not say that the waits are used up"
+    elif grep -q '^infra-wait:' "$rounds/err"; then
+      fail "$name: claims that it waited"
+    fi
+  }
+  all='2 5 15 45 90 '
+
+  check 'a working download' 0 '' 'public bytes' 200
+  check 'an outage of seconds' 0 '2 5 ' 'public bytes' '503\n503\n200'
+  check 'an outage of a minute' 0 '2 5 15 45 ' 'public bytes' '503\n502\n500\n504\n200'
+  check 'a lasting outage' 22 "$all" '' 503
+  for status in 408 425 429 500 501 525 599; do
+    check "a passing HTTP $status" 0 '2 ' 'public bytes' "$status\n200"
+  done
+  for code in 6 7 16 18 28 35 52 55 56 92; do
+    [[ $code == 28 ]] || check "a passing curl exit $code" 0 '2 ' 'public bytes' "exit:$code\n200"
+  done
+  check 'a refused address without a credential' 0 '2 5 ' 'public bytes' '403\n403\n200'
+  check 'a server that names a longer wait' 0 '20 5 ' 'public bytes' '503,Retry-After: 20\n503\n200'
+  check 'a server that names a shorter wait' 0 '2 ' 'public bytes' '503,retry-after: 1\n200'
+  check 'a date as Retry-After' 0 '2 ' 'public bytes' \
+    '503,retry-after: Sun\\, 27 Dec 2026 00:20:52 GMT\n200'
+  check 'a server that asks for an hour' 22 '' '' '429,retry-after: 3600'
+  check 'an absurd wait' 22 '' '' '429,retry-after: 99999999999999999999999'
+  check 'a wait with a leading zero' 0 '2 ' 'public bytes' '503,retry-after: 08\n200'
+  check 'a wait that belongs to the last response only' 0 '20 5 ' 'public bytes' \
+    '503,retry-after: 20\nexit:7\n200'
+
+  want_gave_up=false
+  check 'a missing asset' 22 '' '' 404
+  check 'a gone asset' 22 '' '' 410
+  for code in 1 3 23 47 60; do
+    check "a lasting curl exit $code" "$code" '' '' "exit:$code"
+  done
+  check 'an asset missing on both routes' 22 '' '' 404 404
+  check 'a token without access' 22 '' '' 404 403
+  check_assets='{"assets":[{"name":"other.tar","id":7}]}'
+  check 'a release without this asset' 1 '' '' 503 200
+  check_assets=
+  want_gave_up=true
+
+  # With a credential each round tries the API before it waits.
+  check 'a refused address with a credential' 0 '' 'api bytes' 403 200
+  check 'an outage on both routes' 0 '2 5 ' 'api bytes' 503 '503\n503\n200'
+  check 'a denied token and a passing outage' 0 '2 ' 'public bytes' '503\n200' 403
+  check 'a used-up API quota' 0 '2 ' 'api bytes' 404 '403,x-ratelimit-remaining: 0\n200'
+  # One route with a long wait does not hold up the other, and is left alone.
+  check 'a long wait on the public route only' 0 '2 ' 'api bytes' '429,retry-after: 900' '503\n200'
+  [[ $(grep -c '^public ' "$rounds/calls") == 1 ]] || fail 'a route was tried before its wait was over'
+  check 'a long wait on the API only' 0 '2 5 ' 'public bytes' '503\n503\n200' '429,retry-after: 900'
+  [[ $(grep -c '^api ' "$rounds/calls") == 1 ]] || fail 'the API was tried before its wait was over'
+  check 'a long wait on both routes' 22 '' '' '429,retry-after: 900' '429,retry-after: 900'
+  check 'an API that names a wait' 0 '9 ' 'api bytes' 404 '403,retry-after: 9\n200'
+
+  # Transfers count too: a server that hangs cannot stretch the deadline.
+  check 'a hanging server' 28 '2 5 15 ' '' exit:28
+  (($(date) <= 1240)) || fail "a hanging server held the download for $(($(date) - 1000)) seconds"
+  [[ $(tail -n 1 "$rounds/calls") == 'public 38 '* ]] ||
+    fail "the last transfer was not cut to the time left: $(tail -n 1 "$rounds/calls")"
+  check 'a hanging server on both routes' 28 '2 5 ' '' exit:28 exit:28
+  (($(date) <= 1241)) || fail "two hanging routes held the download for $(($(date) - 1000)) seconds"
+
+  # A refusal names the server that sent it.
+  check 'a traceable refusal' 0 '2 ' 'public bytes' \
+    '503,X-Served-By: cache-1,x-cache: MISS,x-github-request-id: AB:1\n200'
+  grep -Fq '(curl exit 22, HTTP 503) from 192.0.2.1 x-served-by=cache-1 x-cache=MISS x-github-request-id=AB:1' \
+    "$rounds/err" || fail "a refusal does not name its server: $(cat "$rounds/err")"
+
+  printf 503 >"$rounds/public"
+  printf 200 >"$rounds/api"
+  : >"$rounds/calls"
+  traced=$(
+    # shellcheck disable=SC2031 # Only this command substitution sees it.
+    export GH_TOKEN=fixture-token
+    {
+      set -x
+      github_raw_download owner/project abc123 a "$rounds/out"
+    } 2>&1
+  )
+  [[ $traced != *fixture-token* && $(cat "$rounds/out") == 'api bytes' ]] ||
+    fail 'a raw download leaked its credential under xtrace'
+
+  # One file of a repository.
+  check_raw=support/a+b.sh
+  check 'a raw file' 0 '' 'public bytes' 200
+  [[ $(cat "$rounds/calls") == 'public 60 https://raw.githubusercontent.com/owner/project/abc123/support/a%2Bb.sh' ]] ||
+    fail "a raw file has the wrong address: $(cat "$rounds/calls")"
+  check 'a raw file through the API' 0 '' 'api bytes' 503 200
+  [[ $(tail -n 1 "$rounds/calls") == 'api 60 https://api.github.com/repos/owner/project/contents/support/a%2Bb.sh?ref=abc123' ]] ||
+    fail "a raw file has the wrong API address: $(tail -n 1 "$rounds/calls")"
+  check 'a raw file during an outage' 22 "$all" '' 503
+  want_gave_up=false
+  check 'a missing raw file' 22 '' '' 404
+  for check_raw in /etc/passwd ../x a/../x a//b a/./b 'a b' 'a?ref=x' a%2e ''; do
+    rc=0
+    : >"$rounds/calls"
+    github_raw_download owner/project abc123 "$check_raw" "$rounds/out" 2>/dev/null || rc=$?
+    [[ $rc == 2 && ! -s $rounds/calls ]] || fail "raw path '$check_raw' was accepted (exit $rc)"
+  done
+  rc=0
+  github_raw_download owner/project feature/x README.md "$rounds/out" 2>/dev/null || rc=$?
+  [[ $rc == 2 ]] || fail 'a raw reference with a slash was accepted'
+) || fail 'GitHub download rounds failed'
 
 # --- Executable self-tests ----------------------------------------------------
 
@@ -315,7 +525,7 @@ stub_bin="$tmp/stub-bin"
 assets="$tmp/assets"
 mkdir -p "$stub_bin" "$assets"
 # Resolve real tools first so the stubs below can shadow only curl and uname.
-for tool in bash cat cp grep mkdir mktemp mv rm ls sed tar gzip sha256sum shasum awk dirname env jq; do
+for tool in bash cat cp date grep mkdir mktemp mv rm ls sed tar gzip sha256sum shasum sleep awk dirname env jq; do
   tool_path=$(command -v "$tool" 2>/dev/null) || continue
   ln -s "$tool_path" "$stub_bin/$tool"
 done
@@ -331,7 +541,7 @@ while (($#)); do
     -w) write_out=$2; shift 2 ;;
     --config) cat >"$STUB_CURL_LOG.config"; shift 2 ;;
     --header) shift 2 ;;
-    --connect-timeout | --max-time | --retry | --retry-delay | --retry-max-time | --proto | --proto-redir)
+    --connect-timeout | --max-time | --retry | --proto | --proto-redir | --write-out | --dump-header | --speed-limit | --speed-time)
       shift 2
       ;;
     -fsSIL) head=true; shift ;;
@@ -354,13 +564,10 @@ if [[ $head == true ]]; then
 fi
 if [[ $url == https://api.github.com/repos/cgraf78/dot/releases/latest ]]; then
   api_status=${STUB_API_STATUS:-200}
-  if [[ $api_status == 200 ]]; then
-    printf '{"tag_name":"%s"}' "${STUB_API_TAG:-}"
-    printf '\n%s' "$api_status"
-    exit 0
-  fi
-  printf '\n%s' "$api_status"
-  exit 22
+  printf '%s' "$api_status"
+  [[ $api_status == 200 ]] || exit 22
+  printf '{"tag_name":"%s"}' "${STUB_API_TAG:-}" >"$out"
+  exit 0
 fi
 asset=$STUB_ASSETS/${url##*/}
 [[ -f $asset ]] || exit 22
@@ -377,6 +584,9 @@ esac
 EOF
 chmod +x "$stub_bin/curl" "$stub_bin/uname"
 export STUB_CURL_LOG="$tmp/curl.log" STUB_ASSETS="$assets"
+# These cases test routes and results; one round is enough unless they say so.
+# shellcheck disable=SC2031 # The subshells above set their own.
+export GITHUB_RELEASE_ROUND_WAITS=
 
 release_tag=20990101-000000-abcdef12
 other_tag=20990202-000000-12345678
@@ -418,8 +628,8 @@ make_asset "$other_tag" linux-x86_64-musl
     fail 'release action replaced output before verifying SHA-256'
   verify_release_asset "$valid_sha" ||
     fail 'release action rejected valid SHA-256'
-  grep -F -- '--retry-max-time 1' "$STUB_CURL_LOG" >/dev/null ||
-    fail 'release action did not bound retry start times'
+  grep -F -- '--max-time 3' "$STUB_CURL_LOG" >/dev/null ||
+    fail 'release action did not bound the transfer'
   cmp "$RELEASE_OUTPUT" "$assets/$RELEASE_ASSET" ||
     fail 'release action did not publish the verified bytes'
 ) || fail 'release action verification failed'
@@ -465,8 +675,19 @@ got=$(STUB_EFFECTIVE="https://github.com/cgraf78/dot/releases/tag/$release_tag" 
   release capability_dot_release_latest_tag cgraf78/dot) ||
   fail "latest-tag lookup failed on a valid redirect"
 [[ "$got" == "$release_tag" ]] || fail "latest-tag lookup returned $got"
-grep -F -e '--retry-all-errors' "$STUB_CURL_LOG" >/dev/null ||
-  fail "latest-tag lookup does not retry transient failures"
+got=$(STUB_EFFECTIVE="https://github.com/cgraf78/dot/releases/tag/$release_tag" \
+  STUB_REDIRECT_REFUSALS=$(($(grep -cF 'dot/releases/latest' "$STUB_CURL_LOG") + 2)) GITHUB_RELEASE_ROUND_WAITS='0 0' \
+  release capability_dot_release_latest_tag cgraf78/dot 2>/dev/null) ||
+  fail "latest-tag lookup does not try again after a refusal"
+[[ "$got" == "$release_tag" ]] || fail "latest-tag lookup returned $got after refusals"
+mkdir "$tmp/tag-tmp"
+out=$(STUB_EFFECTIVE="https://github.com/cgraf78/dot/releases/tag/$release_tag" \
+  TMPDIR="$tmp/tag-tmp" STUB_REDIRECT_REFUSALS=99 GITHUB_RELEASE_ROUND_WAITS=0 \
+  release capability_dot_release_latest_tag cgraf78/dot 2>&1) &&
+  fail "latest-tag lookup accepted a lasting refusal"
+[[ ${out##*$'\n'} == 'infra-wait: GitHub download of the latest release tag of cgraf78/dot used up its waits (exit 1)' ]] ||
+  fail "latest-tag lookup did not say that its waits are used up: $out"
+rmdir "$tmp/tag-tmp" || fail 'latest-tag lookup left its scratch directory behind'
 grep -F -e '--connect-timeout 10 --max-time 30' "$STUB_CURL_LOG" >/dev/null ||
   fail "latest-tag lookup does not bound each transfer"
 out=$(STUB_EFFECTIVE=https://github.com/cgraf78/dot/releases \
@@ -517,10 +738,6 @@ if command -v jq >/dev/null 2>&1; then
   grep -F 'https://api.github.com/repos/cgraf78/dot/releases/latest' \
     "$STUB_CURL_LOG" >/dev/null ||
     fail "authenticated latest-tag lookup did not use the REST endpoint"
-  if ! grep -F -e '--retry 4 --retry-max-time 60 ' "$STUB_CURL_LOG" >/dev/null ||
-    grep -F -e '--retry-delay' "$STUB_CURL_LOG" >/dev/null; then
-    fail "authenticated latest-tag lookup does not outlast a short outage"
-  fi
   [[ $(grep -cF 'https://github.com/cgraf78/dot/releases/latest' "$STUB_CURL_LOG") == 1 ]] ||
     fail "a refused redirect was retried before the REST endpoint"
   if grep -F 'test-token-123' "$STUB_CURL_LOG" >/dev/null; then
@@ -545,7 +762,7 @@ if command -v jq >/dev/null 2>&1; then
   # the anonymous redirect, like the asset download does.
   : >"$STUB_CURL_LOG"
   export STUB_API_STATUS=403
-  got=$(release_with_env GH_TOKEN=test-token-123 2>/dev/null) ||
+  got=$(release_with_env GH_TOKEN=test-token-123 GITHUB_RELEASE_ROUND_WAITS=0 2>/dev/null) ||
     fail "denied API latest-tag lookup did not fall back"
   [[ "$got" == "$release_tag" ]] ||
     fail "denied API fallback returned $got"
@@ -592,8 +809,13 @@ class Latest(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", f"/cgraf78/dot/releases/tag/{tag}")
         else:
-            self.send_response(self.server.final_status)
-            self.send_header("Retry-After", "900")
+            failures = getattr(self.server, "failures", None)
+            if failures is None:
+                self.send_response(self.server.final_status)
+                self.send_header("Retry-After", "900")
+            else:
+                self.server.failures -= 1
+                self.send_response(503 if failures > 0 else 200)
         self.end_headers()
 
     def log_message(self, *_):
@@ -604,7 +826,7 @@ def resolve(command):
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, start_new_session=True) as child:
         try:
-            stdout, stderr = child.communicate(timeout=10)
+            stdout, stderr = child.communicate(timeout=30)
         except BaseException:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
@@ -630,6 +852,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Latest) as server:
         server.final_status = 429
         bad = resolve(command)
         assert bad.returncode != 0 and not bad.stdout and "HTTP 429" in bad.stderr, bad
+
+        # The default waits: the third request succeeds, after 2 and 5 seconds.
+        os.environ.pop("GITHUB_RELEASE_ROUND_WAITS")
+        server.failures = 2
+        recovered = resolve(command)
+        assert recovered.returncode == 0 and recovered.stdout.strip() == tag, recovered
+        assert "next try in 5s" in recovered.stderr, recovered
     finally:
         server.shutdown()
         thread.join()
