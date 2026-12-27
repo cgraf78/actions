@@ -1054,6 +1054,60 @@ for code in 6 7 28 35 52 56; do
     '' "$plain_exit"
 done
 
+# The shared downloader waited for minutes before it gave up. The callers of
+# record: a bare call, one that names the file and exits 1, the tag lookup, and
+# a Termux command.
+#
+# Use what the downloader really prints: a file name that ends in a digit must
+# not read like the count of a test summary.
+waited='infra-wait: GitHub download of tool-1.tar.gz used up its waits (exit 22)'
+http_503='curl: (22) The requested URL returned error: 503'
+for asset in tool-1.tar.gz tool-1.tar.gz.sha256 tool_linux_amd64; do
+  download_output=()
+  while IFS= read -r line; do download_output+=("$line"); done < <(
+    # shellcheck source=capability-harness/github-release.sh
+    . "$root/capability-harness/github-release.sh"
+    # shellcheck disable=SC2329 # The downloader invokes this seam.
+    curl() {
+      printf '%s\n' "$http_503" >&2
+      printf '503 192.0.2.1'
+      return 22
+    }
+    GH_TOKEN=fixture GITHUB_RELEASE_ROUND_WAITS='0 0' \
+      github_release_download example/tool v1 "$asset" "$tmp/unused" 2>&1
+  )
+  [[ ${download_output[*]} == *'next try in 0s'*"infra-wait: GitHub download of $asset used up"* ]] ||
+    fail "the downloader gave up in another way: ${download_output[*]}"
+  expect_connection_retry "waits-real-$asset" "${download_output[@]}" "${plain_exit/1./22.}"
+  expect_connection_retry "waits-real-named-$asset" \
+    "${download_output[@]}" "could not download $asset" "$plain_exit"
+done
+expect_connection_retry waits-timeout \
+  "${waited/exit 22/exit 28}" "${plain_exit/1./28.}"
+expect_connection_retry waits-named \
+  "$waited" 'could not download tool-1.tar.gz' "$plain_exit"
+expect_connection_retry waits-named-by-tool \
+  "$waited" 'runtime-resolve: could not download tool-1.tar.gz' "$plain_exit"
+expect_connection_retry waits-tag \
+  'infra-wait: GitHub download of the latest release tag of example/dot used up its waits (exit 1)' \
+  "$plain_exit"
+expect_connection_retry waits-termux \
+  "$waited" "##[error]The process '/usr/bin/sh' failed with exit code 22"
+
+# The download was refused for good, a test printed the line, or the job went
+# on and failed for its own reason.
+expect_metadata_red waits-missing "$http_503" "${plain_exit/1./22.}"
+expect_metadata_red waits-quoted "  expected: $waited" "${plain_exit/1./22.}"
+expect_metadata_red waits-named-later \
+  "$waited" '' 'could not download tool-1.tar.gz' "$plain_exit"
+expect_metadata_red waits-none-named \
+  "$unresolved" 'could not fetch the report' "$plain_exit"
+expect_metadata_red waits-other-exit "$waited" "$plain_exit"
+expect_metadata_red waits-other-output \
+  "$waited" 'running the next test' "${plain_exit/1./22.}"
+expect_metadata_red waits-after-test-failure \
+  'Results: 230 passed, 1 failed' "$waited" "${plain_exit/1./22.}"
+
 # GitHub answered, or the setup is wrong.
 expect_metadata_red connection-http-status \
   "$no_dot (curl exit 22, HTTP 403)" "$plain_exit"

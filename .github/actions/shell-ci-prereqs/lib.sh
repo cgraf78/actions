@@ -12,29 +12,15 @@ sudo_if_available() {
 
 # Shared download options for every curl in this action.
 #
-# `--retry` alone does not help a transfer that connects and then goes quiet:
-# curl waits indefinitely for bytes that never arrive. `--speed-limit` with
-# `--speed-time` detects a stalled body, while `--max-time` makes the bound
-# absolute even when a transfer keeps trickling. Keep the retry window short
-# enough that the ShellCheck path (two apt loops, then this download) still
-# finishes or emits its failure before the workflow's 10m prerequisite-step
-# cap.
+# These bound one transfer: `--speed-limit` with `--speed-time` detects a body
+# that went quiet, while `--max-time` makes the bound absolute even when a
+# transfer keeps trickling. github_release_download owns the retries and the
+# deadline for all of them, so the ShellCheck path (two apt loops, then this
+# download) still finishes or emits its failure before the workflow's
+# prerequisite-step cap.
 CURL_SPEED_TIME=${CURL_SPEED_TIME:-30}
-CURL_RETRIES=${CURL_RETRIES:-2}
-CURL_RETRY_DELAY=${CURL_RETRY_DELAY:-1}
 CURL_MAX_TIME=${CURL_MAX_TIME:-60}
-# A server's Retry-After can override the delay, so cap the retry start window.
-CURL_RETRY_START_LIMIT=$((CURL_RETRIES * (CURL_MAX_TIME + CURL_RETRY_DELAY) + 1))
-CURL_NET_OPTS="--connect-timeout 10 --max-time $CURL_MAX_TIME --speed-limit 1024 --speed-time $CURL_SPEED_TIME --retry $CURL_RETRIES --retry-all-errors --retry-delay $CURL_RETRY_DELAY --retry-max-time $CURL_RETRY_START_LIMIT"
-
-retry_release_download() {
-  # The package watchdog needs an executable. Start a fresh shell for each
-  # attempt so every curl can get a new stdin config and the existing stall
-  # marker still covers an exhausted watchdog deadline.
-  # shellcheck disable=SC2016
-  retry_pkg sh -c '. "$1" || exit; shift; github_release_download "$@"' \
-    github-release "$RELEASE_TRANSPORT" "$@"
-}
+CURL_NET_OPTS="--connect-timeout 10 --max-time $CURL_MAX_TIME --speed-limit 1024 --speed-time $CURL_SPEED_TIME"
 
 verify_sha256() {
   expected=$1
@@ -241,7 +227,7 @@ install_floor_tmux() {
   rm -rf "$source_dir" "$install_dir"
   mkdir -p "$RUNNER_TEMP"
   # shellcheck disable=SC2086
-  retry_release_download tmux/tmux "$TMUX_FLOOR_VERSION" "${archive##*/}" "$archive" $CURL_NET_OPTS || return
+  github_release_download tmux/tmux "$TMUX_FLOOR_VERSION" "${archive##*/}" "$archive" $CURL_NET_OPTS || return
   # Explicit, so a caller that tests this function cannot suspend the check.
   if ! verify_sha256 "$TMUX_FLOOR_SHA256" "$archive"; then
     echo "tmux $TMUX_FLOOR_VERSION source does not match its checksum" >&2
@@ -312,7 +298,7 @@ install_pinned_tmux() (
   trap 'rm -rf -- "$stage"' EXIT
   archive=$stage/tmux.tar.gz
   # shellcheck disable=SC2086 # Trusted shared curl options are separate args.
-  retry_release_download cgraf78/tmux-builds "$TMUX_BUILD_RELEASE" \
+  github_release_download cgraf78/tmux-builds "$TMUX_BUILD_RELEASE" \
     "tmux-$TMUX_BUILD_VERSION-$asset.tar.gz" "$archive" $CURL_NET_OPTS || exit "$?"
   if ! verify_sha256 "$checksum" "$archive"; then
     printf 'tmux %s archive for %s failed checksum verification\n' "$TMUX_BUILD_RELEASE" "$asset" >&2
@@ -385,7 +371,7 @@ EOF
   trap 'rm -rf -- "$stage"' EXIT
   archive=$stage/wezterm.${url##*.}
   # shellcheck disable=SC2086 # Trusted shared curl options are separate args.
-  retry_release_download cgraf78/wezterm-builds "$release" "${url##*/}" "$archive" $CURL_NET_OPTS || exit "$?"
+  github_release_download cgraf78/wezterm-builds "$release" "${url##*/}" "$archive" $CURL_NET_OPTS || exit "$?"
   if ! verify_sha256 "$checksum" "$archive"; then
     printf 'WezTerm %s package for %s failed checksum verification\n' "$release" "$target" >&2
     exit 1

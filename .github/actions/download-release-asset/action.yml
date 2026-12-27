@@ -21,7 +21,7 @@ inputs:
     description: Maximum seconds per transfer attempt.
     default: "60"
   retries:
-    description: Number of curl retries after the initial transfer attempt.
+    description: Accepted for compatibility and no longer used; the shared download helper decides when to try again.
     default: "2"
 
 runs:

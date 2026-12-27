@@ -214,7 +214,7 @@ still in progress, no earlier step failed, and the job has no log, all of this
 unchanged a minute later. Repository code that brings down its own runner looks
 the same and also gets one rerun.
 
-It accepts two failures from a caller's own command. In the first, the command
+It accepts three failures from a caller's own command. In the first, the command
 lost its connection to GitHub: curl, Git, or the lookup of the newest Dot
 release says that a GitHub host was not resolved or not reached. This must be
 the last output before the job's final error, and that error must carry the exit
@@ -225,7 +225,15 @@ HTTP status, a certificate error, or another host keeps the job red. One case
 cannot be told apart from the log: a check that prints such a message on purpose
 and then fails without a word and with the same exit code. It costs one rerun.
 
-The second is a `dot update` that failed only because Shdeps lost its connection
+The second is a download that waited for GitHub until its deadline and then
+printed `infra-wait: GitHub download of NAME used up its waits (exit N)`; see
+[Pinned release downloads](#pinned-release-downloads). The line stands for any
+passing cause, an HTTP status included, because the downloader has already told
+a passing one from a lasting one. The rules on position and exit code above
+apply to it. A caller may still name the download (`could not download NAME`)
+and exit 1.
+
+The third is a `dot update` that failed only because Shdeps lost its connection
 while it read a dependency's releases: every failed row must read `release
 metadata fetch failed` with a connection-level curl exit, and nothing but that
 update may have failed the job. A row that names an HTTP status, or no cause,
@@ -483,16 +491,25 @@ require an explicit cross-repository credential.
 The `download-release-asset` composite accepts `repository`, `tag`, `asset`,
 `output`, and `sha256`. Supply the exact release asset name, including literal
 plus signs, and a pathname with an existing parent directory. The optional
-`max-time` and `retries` inputs set curl's per-attempt transfer deadline and
-retry count, up to 600 seconds and 10 retries. The action also caps the retry
-start window to bound server-supplied backoff. It publishes the archive only after the pinned digest
-matches. It requires curl, standard shell tools and `sha256sum` or `shasum`.
+`max-time` input bounds one transfer, up to 600 seconds. The `retries` input is
+still accepted and no longer has an effect. The action publishes the archive only
+after the pinned digest matches. It requires curl, standard shell tools and `sha256sum` or `shasum`.
 
 The download and shell prerequisite composites use the public asset URL first,
 because all jobs of a repository share 1000 GitHub API requests an hour. When
 GitHub refuses the public download, they use the read-only workflow token with
-the GitHub release API, which needs jq. Both paths retain the same asset and
-checksum pin.
+the GitHub release API, which needs jq; the prerequisite composite installs jq in
+a job container whenever a profile downloads a release. Both paths retain the
+same asset and checksum pin.
+
+A round tries both. When neither delivers and the cause can pass, the download
+waits 2, 5, 15, 45, and 90 seconds between rounds, or longer when the server's
+`Retry-After` asks for it. Passing causes are HTTP 408, 425, 429, and 5xx, lost
+connections, timeouts, a public 403 (GitHub refusing the runner's address), and
+an API 403 that names a limit. Everything else fails at once: a missing file, a
+token without access, a certificate error, a wrong checksum. One deadline of 240
+seconds covers all rounds with their transfers. Each refusal logs the server
+that sent it.
 
 ### Concurrency Scope
 

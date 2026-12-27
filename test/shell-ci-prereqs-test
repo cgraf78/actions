@@ -106,19 +106,17 @@ fi
 
 printf 'ok - package retries fit beneath the prerequisite step timeout\n'
 
-# Ubuntu's pinned ShellCheck path performs those two apt loops and then a
-# separate curl retry loop. Curl's `--retry N` means one initial try plus N
-# retries, and `--max-time` caps each try, so include all of them when proving
-# the complete path cannot spend the runner's 20m step cap before emitting a
-# classified failure.
-curl_retries=${CURL_RETRIES:-3}
-curl_max_time=${CURL_MAX_TIME:-60}
-curl_retry_delay=${CURL_RETRY_DELAY:-1}
-curl_window=$(((curl_retries + 1) * curl_max_time +
-  curl_retries * curl_retry_delay))
-# An authenticated metadata lookup can add up to two 15-second attempts
-# with a one-second retry delay before downloading the archive.
-shellcheck_window=$((retry_window + 31 + curl_window))
+# Ubuntu's pinned ShellCheck path performs those two apt loops and then one
+# release download, whose own deadline covers all its rounds. Include it when
+# proving that the complete path cannot spend the runner's 20m step cap before
+# emitting a classified failure.
+download_window=$(sed -n 's/^  _github_release_ends=.* + \([0-9]*\)))$/\1/p' \
+  "$REPO_ROOT/capability-harness/github-release.sh")
+[ -n "$download_window" ] || {
+  printf 'not ok - the release download has no readable deadline\n' >&2
+  exit 1
+}
+shellcheck_window=$((retry_window + download_window))
 if [ "$shellcheck_window" -gt 1150 ]; then
   printf 'not ok - ShellCheck prerequisite window (%ss) leaves too little headroom in the 20m step cap\n' \
     "$shellcheck_window" >&2
@@ -126,6 +124,29 @@ if [ "$shellcheck_window" -gt 1150 ]; then
 fi
 
 printf 'ok - ShellCheck download and package retries fit beneath the step timeout\n'
+
+# A container without jq gets it for every profile that downloads a release, so
+# that the download can use its token. A runner that has jq installs nothing.
+# Call it in a command substitution: it replaces a function and the lists.
+release_jq() {
+  MATRIX_NAME=$1 PROFILES=$2 fixture_jq=$3
+  # shellcheck disable=SC2329 # collect_profile_prereqs invokes this seam.
+  jq_available() { [ "$fixture_jq" = has-jq ]; }
+  reset_profile_prereqs
+  collect_profile_prereqs
+  for fixture_pkgs in "$apt_pkgs" "$arch_pkgs" "$dnf_pkgs" "$apk_pkgs"; do
+    case " $fixture_pkgs " in *' jq '*) printf y ;; *) printf n ;; esac
+  done
+}
+for case in Debian:tmux-pinned Alpine:base,tmux-pinned CentOS:tmux-floor \
+  Ubuntu:tmux-floor-exact Ubuntu:wezterm-pinned Ubuntu:base,shellcheck; do
+  assert_eq yyyy "$(release_jq "${case%%:*}" "${case#*:}" no-jq)" "jq for $case"
+  assert_eq nnnn "$(release_jq "${case%%:*}" "${case#*:}" has-jq)" "no jq where it exists for $case"
+done
+for case in Debian:tmux Debian:tmux-floor Debian:base,shellcheck Alpine:procps; do
+  assert_eq nnnn "$(release_jq "${case%%:*}" "${case#*:}" no-jq)" "no jq without a download for $case"
+done
+printf 'ok - release downloads get jq in containers\n'
 
 export PROFILES=procps
 brew_pkgs=
@@ -255,7 +276,7 @@ assert_contains 'ncurses-terminfo-base' "$apk_pkgs" \
   tmux_tmp=$(mktemp -d)
   trap 'rm -rf -- "$tmux_tmp"' EXIT
   # shellcheck disable=SC2329 # install_pinned_tmux invokes this seam.
-  retry_release_download() {
+  github_release_download() {
     printf 'invalid release archive\n' >"$4"
   }
   if SCRIPT_DIR=$PREREQS_DIR RUNNER_TEMP=$tmux_tmp \
@@ -291,7 +312,7 @@ MOCK
     done
   } >"$tmux_tmp/tmux-build.lock"
   # shellcheck disable=SC2329 # Only the external download is replaced.
-  retry_release_download() {
+  github_release_download() {
     case "$1/$2/$3" in
       cgraf78/tmux-builds/v8.4-1/tmux-8.4-*.tar.gz) ;;
       *)
@@ -357,7 +378,7 @@ fi
   printf '%s\n%s\n' "$fixture_pin" "$fixture_pin" >"$wezterm_tmp/wezterm-build.lock"
 
   # shellcheck disable=SC2329 # install_pinned_wezterm invokes this seam.
-  retry_release_download() {
+  github_release_download() {
     [ "$1/$2/$3" = cgraf78/wezterm-builds/snapshot-20261121/fixture.deb ] || return 1
     if [ "${FIXTURE_WEZTERM_BAD_BYTES:-}" = 1 ]; then
       printf 'wrong package bytes\n' >"$4"
@@ -433,7 +454,7 @@ MOCK
     esac
   }
   # shellcheck disable=SC2329 # Only the external download is replaced.
-  retry_release_download() {
+  github_release_download() {
     [ "$1/$2/$3" = cgraf78/wezterm-builds/snapshot-fixture/WezTerm-macos-nightly.zip ] || return 1
     cp "$wezterm_tmp/expected.zip" "$4"
   }
@@ -856,9 +877,7 @@ MOCK
   assert_contains \
     'https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64' \
     "$log" 'pinned yq release URL'
-  assert_contains \
-    '--retry 2 --retry-all-errors --retry-delay 1' \
-    "$log" 'pinned yq bounded download retry'
+  assert_contains '--retry 0' "$log" 'pinned yq download leaves the retries to its rounds'
   assert_contains '--max-time 60' "$log" 'pinned yq total download cap'
   assert_contains \
     'fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4' \
@@ -996,11 +1015,8 @@ MOCK
   assert_contains \
     'https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz' \
     "$log" 'pinned ShellCheck release URL'
-  assert_contains \
-    '--retry 2 --retry-all-errors --retry-delay 1' \
-    "$log" 'pinned ShellCheck bounded download retry'
+  assert_contains '--retry 0' "$log" 'pinned ShellCheck download leaves the retries to its rounds'
   assert_contains '--max-time 60' "$log" 'pinned ShellCheck total download cap'
-  assert_contains '--retry-max-time 123' "$log" 'pinned ShellCheck retry start cap'
   assert_contains \
     '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' \
     "$log" 'pinned ShellCheck checksum'

@@ -238,6 +238,11 @@ is_retryable_github_connection_failure() {
   # failures keeps the job red wherever it stands, because clean-up code may
   # lose its connection after it. An HTTP status stays red, and so does a
   # certificate error.
+  #
+  # The one exception is github-release.sh: it waits for minutes while GitHub
+  # refuses or fails a download, and names its exit status when that was not
+  # enough. The same position and exit code rules hold for that line, and a
+  # caller may add which download it was before it exits 1.
   awk '
     # The exit code in the last pair of parentheses or at the end of the line.
     function exit_code(line) {
@@ -276,7 +281,13 @@ is_retryable_github_connection_failure() {
       want = 1
       next
     }
+    /^infra-wait: GitHub download of .+ used up its waits \(exit [0-9]+\)$/ {
+      want = exit_code($0)
+      waited = NR
+      next
+    }
     want && /^error: failed to download [^ ]+$/ { want = 1; next }
+    waited && waited == NR - 1 && /^([^ ]+: )?could not (download|fetch) / { want = 1; next }
     want && /^[^ ]+: command failed \(exit [0-9]+\)$/ && exit_code($0) == want { next }
     /^##\[group\]Android crash log / { in_crash_log = 1 }
     in_crash_log { if (/^##\[endgroup\]/) in_crash_log = 0; next }
@@ -507,7 +518,7 @@ main() {
       notice "allowlisted release metadata network failure: $name"
       retryable_leaf=$((retryable_leaf + 1))
     elif is_retryable_github_connection_failure "$log"; then
-      notice "allowlisted lost connection to GitHub: $name"
+      notice "allowlisted lost connection to GitHub or used-up download waits: $name"
       retryable_leaf=$((retryable_leaf + 1))
     elif is_retryable_runner_shutdown "$log"; then
       notice "allowlisted runner shutdown: $name"
