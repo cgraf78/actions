@@ -879,6 +879,76 @@ check_termux_api_wait() {
   }
 }
 
+# Run the generated runner's own package step against a stub apt-get. Termux's
+# server can lack packages that its index lists; nothing else may be retried.
+check_termux_stale_index() {
+  local script step tmp rc
+  script=$(yq -r '.jobs.termux.steps[] | select(.name == "Prepare Termux host runner").run' \
+    "$root/.github/workflows/_termux-ci.yml")
+  step=$(sed -n '/^termux_pkg() {$/,/^done$/p' <<<"$script")
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmp"' RETURN
+
+  # $1 names the case. $2 lists the calls that fail, as `N:COMMAND` for the Nth of
+  # that name, $3 is their exit status and $4 their error. $5 is the expected
+  # status of the step and its calls, each by its first letter.
+  expect_package_step() {
+    local name=$1 want=$5 calls
+    : >"$tmp/calls"
+    rc=0
+    FAILING=" $2 " STATUS=$3 ERROR=$4 CALLS=$tmp/calls TMPDIR=$tmp bash -c '
+      set -euo pipefail
+      package_stall_marker=stalled
+      packages=(git)
+      timeout() { shift 3; [[ $1 != env ]] || shift 2; "$@"; }
+      sleep() { echo "sleep $1" >>"$CALLS"; }
+      apt-get() {
+        while [[ $1 == -o ]]; do shift 2; done
+        echo "$*" >>"$CALLS"
+        [[ $FAILING == *" $(grep -c "^$1" "$CALLS"):$1 "* ]] || return 0
+        printf "%s\n" "$ERROR" >&2
+        return "$STATUS"
+      }
+      eval "$1"
+      echo installed
+    ' package-step "$step" >"$tmp/output" 2>&1 || rc=$?
+    calls=$(tr '\n' ',' <"$tmp/calls")
+    calls=${calls//update,/u}
+    calls=${calls//full-upgrade -y,/f}
+    calls=${calls//install -y git,/i}
+    calls=${calls//sleep 45,/s}
+    [[ "$rc $calls" == "$want" ]] &&
+      [[ $rc -ne 0 || $(tail -n 1 "$tmp/output") == installed ]] || {
+        printf 'workflow contract failed: Termux packages, %s: got "%s", want "%s"\n' \
+          "$name" "$rc $calls" "$want" >&2
+        cat "$tmp/output" >&2
+        return 1
+      }
+  }
+
+  local missing='E: Failed to fetch https://packages.termux.dev/git.deb  404  Not Found [IP: 192.0.2.1 443]'
+  local refused='E: Failed to fetch https://packages.termux.dev/git.deb  403  Forbidden [IP: 192.0.2.1 443]'
+  local unlisted='E: Failed to fetch https://packages.termux.dev/InRelease  404  Not Found [IP: 192.0.2.1 443]'
+  local broken='E: Unable to correct problems, you have held broken packages.'
+  expect_package_step 'healthy server' '' 0 '' '0 ufi' || return 1
+  expect_package_step 'one missing install' 1:install 100 "$missing" '0 ufisufi' || return 1
+  grep -Fxq "$missing" "$tmp/output" || {
+    echo 'workflow contract failed: the Termux package error is hidden' >&2
+    return 1
+  }
+  expect_package_step 'one missing upgrade' 1:full-upgrade 100 "$missing" '0 ufsufi' || return 1
+  expect_package_step 'two missing' '1:install 2:full-upgrade' 100 "$missing" '0 ufisufsufi' || return 1
+  expect_package_step 'lasting 404' '1:install 2:install 3:install' 100 "$missing" '100 ufisufisufi' || return 1
+  expect_package_step 'refused file' 1:install 100 "$refused" '100 ufi' || return 1
+  expect_package_step 'missing index' 1:update 100 "$unlisted" '100 u' || return 1
+  expect_package_step 'broken packages' 1:install 100 "$broken" '100 ufi' || return 1
+  expect_package_step 'deadline' 1:install 124 "$missing" '124 ufi' || return 1
+  grep -Fxq stalled "$tmp/output" || {
+    echo 'workflow contract failed: a Termux package deadline has no marker' >&2
+    return 1
+  }
+}
+
 # A runner's egress proxy may stand first in resolv.conf and answer addresses
 # that only the host can use. Run the whole step with such files in place of the
 # two real ones: a mistyped output would silently bring the proxy back.
@@ -1820,6 +1890,7 @@ check_no_literal_infra_markers() {
 
 check_termux_host_cleanup
 check_termux_api_wait
+check_termux_stale_index
 check_termux_emulator_dns
 contracts
 check_termux_cores
