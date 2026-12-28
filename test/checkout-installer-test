@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
+set -euo pipefail
 # shellcheck source=test/unprivileged.sh
 . "$(dirname -- "$0")/unprivileged.sh" || exit 1
-set -euo pipefail
 
 cmp() {
   fail 'checkout installer tests must not require cmp'

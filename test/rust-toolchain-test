@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # rust-toolchain-test: which Rust release a job installs, and when it must fail.
+set -euo pipefail
 # shellcheck source=test/unprivileged.sh
 . "$(dirname -- "$0")/unprivileged.sh" || exit 1
-set -euo pipefail
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 action=$root/.github/actions/rust-toolchain

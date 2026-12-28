@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# First command of every suite: start it once more without a way to become root.
+# First command of every suite, after its `set`: start it once more without a way to become root.
 #
 #   . "$(dirname -- "$0")/unprivileged.sh" || exit 1
 #
@@ -12,6 +12,14 @@
 # and unprivileged-test says so. For someone who is root already, as in a
 # container, nothing changes: there, only the stand-ins of a suite protect the
 # system.
+
+# In zsh, $0 is this file, which would start and pass instead of the suite.
+case $0 in
+  */unprivileged.sh)
+    printf 'unprivileged.sh: start this suite by its path, or with sh or bash\n' >&2
+    exit 2
+    ;;
+esac
 
 # The process ID stays the same through `exec`, so a mark that is inherited from
 # another process never counts.

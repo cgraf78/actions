@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Validate copyable consumer templates through the real sync/verify lifecycle.
 
+set -euo pipefail
 # shellcheck source=test/unprivileged.sh
 . "$(dirname -- "$0")/unprivileged.sh" || exit 1
-set -euo pipefail
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 examples="$root/examples"
