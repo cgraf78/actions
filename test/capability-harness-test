@@ -6,6 +6,8 @@
 # overlays' own runs then exercise the vendored copies on the full matrix.
 
 set -uo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 
 if [[ ${1:-} == --dot-latest-loopback ]]; then
   # Use real curl and its normal redirect handling without contacting GitHub.

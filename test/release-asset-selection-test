@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 select_assets=$(yq -r \

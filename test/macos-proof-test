@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # macos-proof-test: when a default-branch push may skip macOS, and when not.
 set -euo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 proof=$root/.github/actions/macos-proof/proof.sh

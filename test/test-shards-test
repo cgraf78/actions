@@ -3,6 +3,8 @@
 # lists are refused. A list that is accepted but understood wrongly would drop
 # tests from a run that still reports success.
 set -euo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 expand=$root/.github/actions/test-shards/expand.sh

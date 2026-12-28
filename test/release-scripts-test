@@ -6,6 +6,8 @@
 # edge cases live here instead of being re-tested three times downstream.
 
 set -uo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 shared="$root/release-scripts"

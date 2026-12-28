@@ -7,6 +7,8 @@
 # depend on: which packages, whether sudo is used, and when rustup is involved.
 
 set -uo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 install_sh="$root/.github/actions/musl-build-prereqs/install.sh"

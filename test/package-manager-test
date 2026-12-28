@@ -3,6 +3,8 @@
 # The package-manager library calls the successive bounded test doubles.
 # shellcheck disable=SC2329
 set -euo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=.github/actions/package-manager/lib.sh

@@ -55,6 +55,9 @@ touches:
   included) and on stale rows.
 - `bash consumer-ci/verify-self-pin.sh` (needs network).
 
+Every `test/*-test` loads `test/unprivileged.sh` right after its `set` line, so
+that no suite can become root on the machine that runs it; add it to a new one.
+
 Not run by CI; run them before touching their area:
 `test/examples-test` (for `examples/`), `test/self-pin-retention-test`,
 `test/release-asset-selection-test`, and `test/checkout-installer-network-test`.
