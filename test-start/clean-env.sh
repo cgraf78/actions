@@ -207,6 +207,15 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   # so that one that exits or crashes does not hide the others. It names the
   # program only where cargo has no runner.
   [[ ${1##*/} != rust_out ]] || _clean_env=("RUSTDOC_DOCTEST_BIN_PATH=$1" "${_clean_env[@]}")
+  # Cargo tells a test where the programs are that it built for it. The name of the
+  # variable ends in that of the program, and Bash cannot read one with a hyphen.
+  # Older versions of Bash put the text behind `<<<` into a temporary file, so it
+  # must not be the whole environment.
+  while IFS= read -r _clean_env_line; do
+    [[ -z $_clean_env_line ]] || _clean_env=("$_clean_env_line" "${_clean_env[@]}")
+  done <<<"$(env | while IFS= read -r _clean_env_line; do
+    [[ $_clean_env_line != CARGO_BIN_EXE_?*=/* ]] || printf '%s\n' "$_clean_env_line"
+  done)"
   exec env -i "${_clean_env[@]}" "$@"
 fi
 
