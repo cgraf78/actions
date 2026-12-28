@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 set -uo pipefail
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

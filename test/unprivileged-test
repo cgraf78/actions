@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# unprivileged-test: no suite can become root on the machine that runs it.
+
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
+set -euo pipefail
+
+tests=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() {
+  printf 'not ok - %s\n' "$1" >&2
+  exit 1
+}
+
+missing=
+for suite in "$tests"/*-test "$tests/consumer-installer-canary"; do
+  first=$(awk '!/^#/ && !/^[[:space:]]*$/ { print; exit }' "$suite")
+  # shellcheck disable=SC2016 # the text of the command, not its result
+  [[ $first == '. "$(dirname -- "$0")/unprivileged.sh" || exit 1' ]] || missing+=" ${suite##*/}"
+done
+[[ -z $missing ]] || fail "the first command does not load unprivileged.sh in:$missing"
+printf 'ok - every suite loads unprivileged.sh first\n'
+
+# Stand-ins for setpriv show how a suite starts, on every system and whoever
+# runs this test.
+mkdir "$tmp/bin"
+for shell in sh bash; do
+  # shellcheck disable=SC2016 # for the probe
+  printf '%s\n' "#!/usr/bin/env $shell" '. "$(dirname -- "$0")/unprivileged.sh" || exit 1' \
+    'printf "ran %s %s\n" "$#" "$*"' 'env | grep -c ACTIONS_TEST_UNPRIVILEGED || :' >"$tmp/$shell-suite"
+done
+cp "$tests/unprivileged.sh" "$tmp/"
+# A mark that comes from the caller proves nothing.
+export ACTIONS_TEST_UNPRIVILEGED=1
+
+# probe SHELL [COMMAND...]: start that shell's suite, by COMMAND.
+probe() {
+  local shell=$1
+  shift
+  PATH=$tmp/bin:$PATH "$@" "$shell" "$tmp/$shell-suite" one 'two  three' 2>&1
+}
+as_root=$'ran 2 one two  three\n0'
+as_user=$'setpriv --no-new-privs\n'$as_root
+((EUID != 0)) || as_user=$as_root
+
+# shellcheck disable=SC2016 # for the stand-in
+printf '%s\n' '#!/bin/sh' 'echo "setpriv $1"' 'shift' 'exec "$@"' >"$tmp/bin/setpriv"
+chmod +x "$tmp/bin/setpriv"
+for shell in sh bash; do
+  [[ $(probe "$shell") == "$as_user" ]] ||
+    fail "$shell: a suite of user $EUID does not start as it should"
+  # The same as uid 0 of a namespace, where the system lets a user have one.
+  ! unshare --user --map-root-user true 2>/dev/null ||
+    [[ $(probe "$shell" unshare --user --map-root-user) == "$as_root" ]] ||
+    fail "$shell: a suite that root starts does not start as before"
+done
+printf 'ok - a suite starts once, through setpriv only for an ordinary user\n'
+
+printf '%s\n' '#!/bin/sh' 'exit 1' >"$tmp/bin/setpriv"
+for shell in sh bash; do
+  [[ $(probe "$shell") == "$as_root" ]] ||
+    fail "$shell: a suite does not start where setpriv is refused"
+done
+printf 'ok - a suite starts where setpriv is refused\n'
+
+if ((EUID == 0)); then
+  printf 'ok - for root, nothing changes\n'
+elif setpriv --no-new-privs env >/dev/null 2>&1; then
+  [[ $(awk '$1 == "NoNewPrivs:" { print $2 }' "/proc/$$/status") == 1 ]] ||
+    fail 'this suite can gain privileges'
+  printf 'ok - this suite cannot gain privileges\n'
+else
+  printf 'SKIP: no setpriv that works here, so a suite could become root\n'
+fi

@@ -13,6 +13,8 @@
 # --require-termux where the host must be Termux so a detection regression
 # cannot silently turn the suite into a no-op.
 
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 set -euo pipefail
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

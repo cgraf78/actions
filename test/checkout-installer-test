@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 set -euo pipefail
 
 cmp() {

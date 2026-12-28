@@ -13,6 +13,8 @@
 # so the Termux job can prepare on the runner and run on the device. `all`
 # does both in a private directory.
 
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 set -euo pipefail
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

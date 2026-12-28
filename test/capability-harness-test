@@ -5,6 +5,8 @@
 # the edge cases live here instead of being re-tested in each overlay; the
 # overlays' own runs then exercise the vendored copies on the full matrix.
 
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
 set -uo pipefail
 
 if [[ ${1:-} == --dot-latest-loopback ]]; then
