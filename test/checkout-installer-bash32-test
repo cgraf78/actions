@@ -4,7 +4,7 @@ set -euo pipefail
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+trap 'rm -rf "$tmp"' EXIT
 
 fail() {
   printf 'checkout-installer-bash32-test: %s\n' "$*" >&2

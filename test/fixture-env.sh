@@ -25,6 +25,46 @@ actions_fixture_path() {
   esac
 }
 
+# Setup code installs packages and links into /usr/local/bin. Run by hand, a
+# suite would do that to the machine of its developer wherever it forgot to
+# replace a command. Put DIR first in PATH before loading such code: it refuses
+# to become root, to install and to download. It also looks like a host whose
+# python3 and yq are too old, so that a forgotten step shows on every host.
+actions_fixture_guard_host() {
+  actions_fixture_real_python=$(command -v python3) || return
+  actions_fixture_real_yq=$(command -v yq || printf false)
+  export actions_fixture_real_python actions_fixture_real_yq
+  mkdir -p "$1" || return
+  cat >"$1/sudo" <<'EOF' || return
+#!/bin/sh
+printf 'actions test: refused %s %s\n' "${0##*/}" "$*" | tee -a "${0%/*}/refused" >&2
+exit 97
+EOF
+  chmod 0755 "$1/sudo" || return
+  for tool in doas su apt-get dnf yum apk pacman pacman-key brew dpkg curl wget; do
+    ln -s sudo "$1/$tool" || return
+  done
+  cat >"$1/python3" <<'EOF' || return
+#!/bin/sh
+case "$*" in *tomllib*) exit 1 ;; esac
+exec "$actions_fixture_real_python" "$@"
+EOF
+  cat >"$1/yq" <<'EOF' || return
+#!/bin/sh
+case "$1" in --version) echo 'yq version v3.4.1' ;; *) exec "$actions_fixture_real_yq" "$@" ;; esac
+EOF
+  chmod 0755 "$1/python3" "$1/yq"
+}
+
+# Refused calls can end in an ignored status, so ask for them at the end.
+actions_fixture_host_untouched() {
+  [ ! -s "$1/refused" ] || {
+    printf 'actions test: the suite reached for the host:\n' >&2
+    cat "$1/refused" >&2
+    return 1
+  }
+}
+
 # Keep package fixtures on the real watchdog path with a PATH that cannot
 # reach host package managers or escalate privileges.
 actions_fixture_apt_tools() (
