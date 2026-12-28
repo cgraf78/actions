@@ -16,8 +16,8 @@ detailed result contract is documented in
 Consumer repositories make one version decision in
 `.github/cgraf78-actions.lock`; `consumer-ci/sync.sh` generates the literal
 workflow refs GitHub requires and, when configured, refreshes vendored release
-or capability-harness scripts and generates either release-backed or
-checkout-backed installers from that same commit. See
+or capability-harness scripts and the start file of the tests, and generates
+either release-backed or checkout-backed installers from that same commit. See
 [`consumer-ci/README.md`](consumer-ci/README.md) for the update and verification
 contract.
 
@@ -285,6 +285,13 @@ contract shared by their `test/workflow-test` scripts. Each overlay keeps
 its own runner and overlay-specific fixtures. `verify-consumer-sync` holds the
 vendored copies to the same lock as every other derived file.
 
+## Start file of tests
+
+[`test-start/`](test-start/README.md) holds `clean-env.sh`, the first command of
+a repository's tests. It starts a test without the variables, the home and the
+running services of the person who runs it, and without a way to become root. A
+repository opts in with a `clean-env.conf` in `test/lib/` or `tests/lib/`.
+
 ## Checkout bootstrap installer
 
 Source-distributed repositories keep their command and supporting files in one
@@ -375,6 +382,7 @@ than one worker are split into first-party composite actions:
   implementation every vendored script family uses.
 - `capability-harness/` owns the shared test-harness helpers that Dot overlay
   repositories vendor into `test/lib/`.
+- `test-start/` owns the start file that repositories vendor for their tests.
 - `checkout-installer/` owns the self-contained bootstrap template and renderer
   for repositories that install from durable source checkouts.
 - `release-scripts/` owns the shared release identity, packaging, and smoke

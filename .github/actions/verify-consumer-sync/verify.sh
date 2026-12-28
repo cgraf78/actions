@@ -25,6 +25,7 @@ release_manifest=scripts/.release-scripts.manifest
 checkout_config=scripts/checkout-installer.conf
 shdeps_hooks=.config/shdeps/hooks.d
 harness_layouts=$(capability_harness_layouts)
+test_start_dirs=$(test_start_layouts)
 markers=("$lock_file" "$release_config" "$release_manifest" "$checkout_config")
 for tool in tmux wezterm; do
   markers+=("$shdeps_hooks/$tool.sh" "$shdeps_hooks/$tool-build.lock")
@@ -32,6 +33,9 @@ done
 while IFS= read -r harness_dir; do
   markers+=("$harness_dir/capability-harness.conf" "$harness_dir/.capability-harness.manifest")
 done <<<"$harness_layouts"
+while IFS= read -r test_start_dir; do
+  markers+=("$test_start_dir/clean-env.conf" "$test_start_dir/clean-env.sh")
+done <<<"$test_start_dirs"
 tracked_paths=$(consumer_index_paths "$repo_root" "${markers[@]}")
 
 if ! consumer_tracks "$tracked_paths" "$lock_file"; then
@@ -227,6 +231,38 @@ done <<<"$harness_layouts"
 if [[ "$harness_verified" == false ]]; then
   printf 'verify-consumer-sync: no tracked capability harness config\n'
 fi
+
+# The start file of the tests. Without clean-env.conf beside it, a clean-env.sh is
+# the repository's own; a vendored one refuses to start a test then.
+while IFS= read -r test_start_dir; do
+  test_start_config="$test_start_dir/clean-env.conf"
+  test_start_file="$test_start_dir/clean-env.sh"
+  consumer_tracks "$tracked_paths" "$test_start_config" || continue
+  if [[ ! -f "$test_start_config" || -L "$test_start_config" ||
+    ! -f "$test_start_file" || -L "$test_start_file" || ! -x "$test_start_file" ]] ||
+    ! capability_harness_local "$repo_root" "$test_start_dir" ||
+    ! consumer_tracks "$tracked_paths" "$test_start_file" ||
+    ! cmp -s "$GITHUB_ACTION_PATH/../../../test-start/clean-env.sh" "$test_start_file"; then
+    printf 'verify-consumer-sync: %s differs from the Actions pin. Run consumer-ci/sync.sh.\n' "$test_start_file" >&2
+    exit 1
+  fi
+  # A new suite without it would run with everything of its caller, and pass.
+  suites=$(git ls-files -- "${test_start_dir%/lib}/*-test")
+  while IFS= read -r suite; do
+    [[ -n "$suite" ]] || continue
+    nested=${suite#"${test_start_dir%/lib}/"}
+    load=lib/clean-env.sh
+    while [[ "$nested" == */* ]]; do
+      load=../$load nested=${nested#*/}
+    done
+    first=$(awk '!/^#/ && !/^[[:space:]]*$/ { print; exit }' "$suite")
+    if [[ "$first" != ". \"\$(dirname \"\$0\")/$load\" || exit 1" ]]; then
+      printf 'verify-consumer-sync: %s does not load clean-env.sh as its first command\n' "$suite" >&2
+      exit 1
+    fi
+  done <<<"$suites"
+  printf 'verify-consumer-sync: %s matches, and each *-test file loads it\n' "$test_start_file"
+done <<<"$test_start_dirs"
 
 # Source-distributed consumers use the same lock for their generated checkout
 # bootstrap. Presence of the tracked config is the opt-in marker; the renderer

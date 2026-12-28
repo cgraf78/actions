@@ -53,7 +53,9 @@ fails. If a restore fails, its diagnostic names the saved original files.
 
 A tracked Shdeps tmux or WezTerm hook receives the build lock used by its
 shared CI profile. The verifier compares that generated copy byte for byte
-against the pinned Actions checkout.
+against the pinned Actions checkout. In the same way, a tracked
+`clean-env.conf` in `test/lib` or `tests/lib` receives the start file of the
+tests, see [`../test-start/README.md`](../test-start/README.md).
 
 The `verify-consumer-sync` action checks the inverse contract in CI: its own ref
 and every other `cgraf78/actions` ref must agree with the lock. A tracked

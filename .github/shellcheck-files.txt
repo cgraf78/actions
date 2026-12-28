@@ -57,10 +57,12 @@ program	release-scripts/release-version.sh
 program	release-scripts/release.sh
 program	release-scripts/smoke-release.sh
 program	release-scripts/sync.sh
+program	test-start/clean-env.sh
 program	test/android-sdk-packages-test
 program	test/capability-harness-test
 program	test/ci-gates-test
 program	test/checkrun-action-test
+program	test/clean-env-test
 program	test/consumer-sync-test
 program	test/consumer-installer-canary
 program	test/check-uses-pins.sh

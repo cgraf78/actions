@@ -15,8 +15,9 @@ usage: consumer-ci/sync.sh <consumer-repository>
 
 Run this command from the cgraf78/actions checkout at the commit the consumer
 should pin. It writes the consumer lock, updates every tracked workflow/action
-reference, refreshes vendored release scripts, capability-harness scripts and
-the Shdeps tmux and WezTerm build locks, and regenerates opted-in installers.
+reference, refreshes vendored release scripts, capability-harness scripts, the
+start file of tests and the Shdeps tmux and WezTerm build locks, and regenerates
+opted-in installers.
 
 Use --self after committing provider changes to generate cgraf78/actions' own
 internal lock and literal action references from that implementation commit.
@@ -72,6 +73,7 @@ for provider_script in "$source_root"/release-scripts/*.sh; do
   fi
 done
 for provider_script in "$source_root"/capability-harness/*.sh \
+  "$source_root/test-start/clean-env.sh" \
   "$source_root/consumer-ci/vendor-scripts.sh"; do
   provider_relative=${provider_script#"$source_root"/}
   if [[ ! -f "$provider_script" || -L "$provider_script" ]] ||
@@ -271,6 +273,19 @@ while IFS= read -r harness_dir; do
   fi
 done < <(capability_harness_layouts)
 
+test_start_destinations=()
+while IFS= read -r test_start_dir; do
+  test_start_config="$consumer/$test_start_dir/clean-env.conf"
+  [[ -e "$test_start_config" || -L "$test_start_config" ]] || continue
+  if [[ ! -f "$test_start_config" || -L "$test_start_config" ]] ||
+    ! capability_harness_local "$consumer" "$test_start_dir"; then
+    printf 'consumer-sync: clean-env.conf must be a regular file inside the checkout: %s\n' \
+      "$test_start_config" >&2
+    exit 1
+  fi
+  test_start_destinations+=("$test_start_dir")
+done < <(test_start_layouts)
+
 installer_policy_enabled() {
   local config=$1 variable=$2
 
@@ -369,6 +384,15 @@ for build_lock in ${shdeps_build_locks[@]+"${shdeps_build_locks[@]}"}; do
     exit 1
   fi
   install -m 0644 "$build_lock_sources/$build_lock" "$prepared/$relative"
+done
+for test_start_dir in ${test_start_destinations[@]+"${test_start_destinations[@]}"}; do
+  relative="$test_start_dir/clean-env.sh"
+  stage_file "$relative"
+  if [[ -L "$prepared/$relative" ]]; then
+    printf 'consumer-sync: clean-env.sh must be a regular file: %s\n' "$relative" >&2
+    exit 1
+  fi
+  install -m 0755 "$source_root/test-start/clean-env.sh" "$prepared/$relative"
 done
 # An enabled checkout renderer runs only after a disabled release renderer has
 # had the same opportunity to retire its generated installer.

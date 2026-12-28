@@ -105,6 +105,7 @@ cp -R "$root/release-installer" "$actions_source/release-installer"
 cp -R "$root/checkout-installer" "$actions_source/checkout-installer"
 cp -R "$root/installer-common" "$actions_source/installer-common"
 cp -R "$root/capability-harness" "$actions_source/capability-harness"
+cp -R "$root/test-start" "$actions_source/test-start"
 cp -R "$root/.github/actions/shared" "$actions_source/.github/actions/shared"
 mkdir -p "$actions_source/.github/actions/shell-ci-prereqs"
 cp "$root/.github/actions/shell-ci-prereqs/"*-build.lock \
@@ -580,6 +581,15 @@ out=$("$missing_source/consumer-ci/sync.sh" "$consumer" 2>&1) &&
 [[ $(<"$consumer/.github/cgraf78-actions.lock") == "$want" &&
   $(cksum <"$consumer/.github/workflows/test.yml") == "$before_workflow" ]] ||
   fail "incomplete provider source rewrote the consumer lock or workflow"
+git -C "$missing_source" checkout --quiet HEAD^ -- . || exit "$?"
+git -C "$missing_source" rm --quiet test-start/clean-env.sh || exit "$?"
+git -C "$missing_source" -c core.hooksPath=/dev/null \
+  -c user.email=t@example.com -c user.name=Test -c commit.gpgsign=false \
+  commit --quiet -m 'missing start file' || exit "$?"
+out=$("$missing_source/consumer-ci/sync.sh" "$consumer" 2>&1) &&
+  fail "a provider without the start file synchronized"
+[[ "$out" == *'provider script is not a tracked regular file: test-start/clean-env.sh'* ]] ||
+  fail "a provider without the start file did not fail preflight: $out"
 
 chmod 0644 "$consumer/install.sh"
 git -C "$consumer" add .
@@ -772,6 +782,91 @@ for tool in tmux wezterm; do
     fail "missing Shdeps $tool lock unexpectedly verified"
   fi
   git -C "$plain_consumer" rm -f -- "$hook_path" "$lock_path" >/dev/null
+done
+
+# clean-env.conf opts a repository into the shared start file of its tests, in
+# either folder. A clean-env.sh without it is the repository's own.
+verify_plain() {
+  GITHUB_WORKSPACE="$plain_consumer" ACTION_REF="$want" "$verify" >/dev/null 2>&1
+}
+for test_dir in test/lib tests/lib; do
+  start_file=$test_dir/clean-env.sh
+  mkdir -p "$plain_consumer/$test_dir"
+  printf '# its own\n' >"$plain_consumer/$start_file"
+  git -C "$plain_consumer" add "$start_file"
+  "$sync" "$plain_consumer" >/dev/null || fail "$test_dir: a start file of its own did not synchronize"
+  [[ $(<"$plain_consumer/$start_file") == '# its own' ]] ||
+    fail "$test_dir: sync replaced a start file that is not vendored"
+  verify_plain || fail "$test_dir: a start file of its own did not verify"
+
+  printf 'EXAMPLE_TEST_*\n' >"$plain_consumer/$test_dir/clean-env.conf"
+  git -C "$plain_consumer" add "$test_dir/clean-env.conf"
+  if verify_plain; then fail "$test_dir: a start file that was never synchronized verified"; fi
+  "$sync" "$plain_consumer" >/dev/null || fail "$test_dir: the start file did not synchronize"
+  cmp -s "$actions_source/test-start/clean-env.sh" "$plain_consumer/$start_file" ||
+    fail "$test_dir: sync did not copy the start file"
+  [[ -x $plain_consumer/$start_file ]] || fail "$test_dir: the start file is not executable"
+  [[ $(<"$plain_consumer/$test_dir/clean-env.conf") == 'EXAMPLE_TEST_*' ]] ||
+    fail "$test_dir: sync changed clean-env.conf"
+  verify_plain || fail "$test_dir: the synchronized start file did not verify"
+
+  printf '# local edit\n' >>"$plain_consumer/$start_file"
+  if verify_plain; then fail "$test_dir: a changed start file verified"; fi
+  "$sync" "$plain_consumer" >/dev/null || fail "$test_dir: sync could not restore the start file"
+  chmod -x "$plain_consumer/$start_file"
+  if verify_plain; then fail "$test_dir: a start file that cannot be run verified"; fi
+  "$sync" "$plain_consumer" >/dev/null || fail "$test_dir: sync could not restore the mode"
+  verify_plain || fail "$test_dir: the restored start file did not verify"
+
+  rm "$plain_consumer/$start_file"
+  if verify_plain; then fail "$test_dir: a missing start file verified"; fi
+  ln -s clean-env.conf "$plain_consumer/$start_file"
+  if "$sync" "$plain_consumer" >/dev/null 2>&1; then
+    fail "$test_dir: sync wrote through a link"
+  fi
+  [[ $(<"$plain_consumer/$test_dir/clean-env.conf") == 'EXAMPLE_TEST_*' ]] ||
+    fail "$test_dir: sync changed the target of a link"
+  if verify_plain; then fail "$test_dir: a linked start file verified"; fi
+  # The same bytes behind a link, which the checkout does not own.
+  ln -sf "$actions_source/test-start/clean-env.sh" "$plain_consumer/$start_file"
+  if verify_plain; then fail "$test_dir: a link to the right bytes verified"; fi
+  rm "$plain_consumer/$start_file"
+  "$sync" "$plain_consumer" >/dev/null || fail "$test_dir: sync could not replace a removed link"
+
+  git -C "$plain_consumer" rm -fq --cached -- "$start_file"
+  if verify_plain; then fail "$test_dir: a start file that is not tracked verified"; fi
+  git -C "$plain_consumer" add "$start_file"
+
+  # Each suite has to load it first.
+  suite=${test_dir%/lib}/deep/example-test
+  mkdir "$plain_consumer/${suite%/*}"
+  # shellcheck disable=SC2016 # the text of the command, not its result
+  load='. "$(dirname "$0")/../lib/clean-env.sh" || exit 1'
+  printf '%s\n' '#!/usr/bin/env bash' '# About it.' '' "$load" 'set -u' >"$plain_consumer/$suite"
+  git -C "$plain_consumer" add "$suite"
+  verify_plain || fail "$test_dir: a suite that loads the start file did not verify"
+  printf '%s\n' '#!/usr/bin/env bash' 'set -u' "$load" >"$plain_consumer/$suite"
+  if verify_plain; then fail "$test_dir: a suite with another first command verified"; fi
+  printf '%s\n' '#!/usr/bin/env bash' "${load/..\//}" >"$plain_consumer/$suite"
+  if verify_plain; then fail "$test_dir: a suite that loads another file verified"; fi
+  printf '%s\n' '#!/usr/bin/env bash' "# $load" >"$plain_consumer/$suite"
+  if verify_plain; then fail "$test_dir: a suite without the start file verified"; fi
+  git -C "$plain_consumer" rm -fq -- "$suite"
+  verify_plain || fail "$test_dir: the consumer did not verify again"
+
+  # Neither the conf nor the folder may lead out of the checkout.
+  conf=$plain_consumer/$test_dir/clean-env.conf
+  for linked in "$conf" "$plain_consumer/$test_dir"; do
+    mv "$linked" "$tmp/outside" || exit 1
+    ln -s "$tmp/outside" "$linked"
+    if "$sync" "$plain_consumer" >/dev/null 2>&1; then fail "$test_dir: sync followed the link ${linked##*/}"; fi
+    if verify_plain; then fail "$test_dir: the link ${linked##*/} verified"; fi
+    rm "$linked"
+    mv "$tmp/outside" "$linked" || exit 1
+  done
+  verify_plain || fail "$test_dir: the consumer did not verify at last"
+  git -C "$plain_consumer" rm -rfq --cached -- "$test_dir"
+  rm -r "${plain_consumer:?}/$test_dir"
 done
 
 # Source-distributed repositories opt into a generated bootstrap independently
