@@ -60,8 +60,18 @@ Resolution order, highest priority first:
 `HEAD` matches the freshly fetched remote branch. It computes the tag for that
 commit and refuses if the remote tag or GitHub release already exists.
 
+It also refuses a commit whose `Tests` runs on the release branch do not prove
+it: at least one must be green, and none may be red. After a rerun the newest
+attempt counts once it has finished, and the log names it. A run that was
+cancelled or skipped says nothing, and neither does a first attempt still going
+beside a green run. Runs of pull requests do not count. It asks GitHub through
+`gh` once and never waits; no answer, no login, and no `gh` are refusals, too. A
+merge by Dependabot starts no run of its own: start `Tests` on the release
+branch by hand first. A repository without a workflow named `Tests` can only use
+`--untested`.
+
 ```text
-scripts/release.sh [--push] [--dry-run]
+scripts/release.sh [--push] [--dry-run] [--untested REASON]
 ```
 
 - With no options, it creates the lightweight tag locally and publishes
@@ -71,6 +81,13 @@ scripts/release.sh [--push] [--dry-run]
   that run is deleted so a retry is not blocked.
 - `--dry-run` performs the same validation and prints the tag and the actions
   it would take without creating or pushing anything.
+- `--untested REASON`, only with `--push`, is the way out in an emergency. It
+  first leaves the reason and the failed check as a comment on the commit, which
+  everyone can read in a public repository, and stops if GitHub does not confirm
+  it.
+
+A tag pushed by hand skips this check; the tag rules of the repository decide
+who can do that.
 
 `<PREFIX>_RELEASE_REMOTE` (default `origin`) and `<PREFIX>_RELEASE_BRANCH`
 (default `main`) select the remote and branch.
