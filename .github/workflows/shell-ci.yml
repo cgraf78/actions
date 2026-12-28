@@ -146,7 +146,7 @@ jobs:
         # Keep this in step with the platform prerequisite cap. The shared
         # retry controller recognizes this named network-bootstrap timeout.
         timeout-minutes: 20
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9aae6c9a5a4929967f0a4aa620afa0b5568fed1a
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@cec92abb6c6f255c3d836a0967ff8902d8eb7d9e
         with:
           matrix-name: Ubuntu
           profiles: base,shellcheck
@@ -166,14 +166,14 @@ jobs:
 
       - name: Validate and lint shell inventory
         if: ${{ inputs.shellcheck-inventory-path != '' }}
-        uses: cgraf78/actions/.github/actions/shellcheck-inventory@9aae6c9a5a4929967f0a4aa620afa0b5568fed1a
+        uses: cgraf78/actions/.github/actions/shellcheck-inventory@cec92abb6c6f255c3d836a0967ff8902d8eb7d9e
         with:
           inventory-path: ${{ inputs.shellcheck-inventory-path }}
           exclude-codes: ${{ inputs.shellcheck-exclude-codes }}
 
       - name: Check changed files with Checkrun
         if: ${{ inputs.checkrun }}
-        uses: cgraf78/actions/.github/actions/checkrun@9aae6c9a5a4929967f0a4aa620afa0b5568fed1a
+        uses: cgraf78/actions/.github/actions/checkrun@cec92abb6c6f255c3d836a0967ff8902d8eb7d9e
 
   termux:
     name: Termux
@@ -232,7 +232,7 @@ jobs:
     steps:
       - name: Record that macOS passed
         continue-on-error: true
-        uses: cgraf78/actions/.github/actions/record-macos-proof@9aae6c9a5a4929967f0a4aa620afa0b5568fed1a
+        uses: cgraf78/actions/.github/actions/record-macos-proof@cec92abb6c6f255c3d836a0967ff8902d8eb7d9e
         with:
           kind: shell-ci
           caller-inputs: ${{ toJSON(inputs) }}
