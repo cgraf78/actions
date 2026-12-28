@@ -253,7 +253,8 @@ output=$(as_person EXAMPLE_TOKEN=planted-value "$BASH" "$start" --run env)
 [[ $output == *HOME=/dev/null/home* && $output != *planted* ]] ||
   fail '--run does not clean what it starts' "$output"
 test_binary=$tmp/example-0123456789abcdef
-printf '%s\n' '#!/bin/sh' env >"$test_binary"
+# Not `/bin/sh`: dash drops a variable that has a hyphen in its name.
+printf '%s\n' "#!$BASH" env >"$test_binary"
 cp "$test_binary" "$tmp/rust_out"
 cp "$test_binary" "$tmp/example"
 chmod +x "$test_binary" "$tmp/rust_out" "$tmp/example"
@@ -264,6 +265,11 @@ for program in "$test_binary" "$tmp/rust_out"; do
 done
 has "$(as_person "$BASH" "$start" "$tmp/rust_out")" "RUSTDOC_DOCTEST_BIN_PATH=$tmp/rust_out" ||
   fail 'doctests share one process, and one that exits hides the others'
+output=$(as_person CARGO_BIN_EXE_plain="/built here/plain" CARGO_BIN_EXE_two-words=/built/two-words \
+  CARGO_BIN_EXE_odd=planted "$BASH" "$start" "$test_binary")
+has "$output" "CARGO_BIN_EXE_plain=/built here/plain" &&
+  has "$output" CARGO_BIN_EXE_two-words=/built/two-words && [[ $output != *planted* ]] ||
+  fail 'a test of cargo cannot find the program that it tests' "$output"
 output=$(as_person EXAMPLE_TOKEN=planted-value "$BASH" "$start" "$tmp/example")
 [[ $output == *EXAMPLE_TOKEN=planted-value* && $output == *HOME=$person* ]] ||
   fail "cargo's runner changes what 'cargo run' starts" "$output"
