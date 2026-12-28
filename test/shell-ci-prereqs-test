@@ -319,6 +319,32 @@ assert_contains 'ncurses-terminfo-base' "$apk_pkgs" \
 )
 printf 'ok - pinned tmux rejects an unverified archive before exporting it\n'
 
+# The floor is built from source: nothing of a wrong archive may be unpacked.
+(
+  # shellcheck source=.github/actions/shell-ci-prereqs/lib.sh
+  . "$PREREQS_DIR/lib.sh"
+  tmux_tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmux_tmp"' EXIT
+  # shellcheck disable=SC2329 # install_floor_tmux invokes this seam.
+  github_release_download() {
+    printf 'invalid release archive\n' >"$4"
+  }
+  # shellcheck disable=SC2329 # install_floor_tmux must not get this far.
+  tar() {
+    : >"$tmux_tmp/unpacked"
+  }
+  status=0
+  (RUNNER_TEMP=$tmux_tmp GITHUB_PATH=$tmux_tmp/paths install_floor_tmux) >"$tmux_tmp/log" 2>&1 || status=$?
+  assert_eq 1 "$status" 'an unverified tmux source ends the job'
+  assert_contains 'does not match its checksum' "$(cat "$tmux_tmp/log")" \
+    'a bad tmux source fails at the verification boundary'
+  [ ! -e "$tmux_tmp/unpacked" ] && [ ! -e "$tmux_tmp/paths" ] || {
+    printf 'not ok - an unverified tmux source was used\n' >&2
+    exit 1
+  }
+)
+printf 'ok - the floor tmux rejects an unverified source before unpacking it\n'
+
 (
   # shellcheck source=.github/actions/shell-ci-prereqs/lib.sh
   . "$PREREQS_DIR/lib.sh"

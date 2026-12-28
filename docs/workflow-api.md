@@ -824,7 +824,7 @@ repo actually tests.
 
 | Input                       | Default  | Contract                                                                                   |
 | --------------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `command`                   | required | Caller-owned command run after checkout with `shell: /bin/bash {0}`.                       |
+| `command`                   | required | Caller-owned command run after checkout with `/bin/bash -eo pipefail`.                     |
 | `provision_modern_bash`     | `false`  | Installs Homebrew Bash 4+ after the optional stock-shell preflight and exports its path.    |
 | `pre_provision_command`     | empty    | Optional caller command run under stock Bash before modern Bash provisioning.              |
 

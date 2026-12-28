@@ -59,6 +59,7 @@ program	release-scripts/smoke-release.sh
 program	release-scripts/sync.sh
 program	test/android-sdk-packages-test
 program	test/capability-harness-test
+program	test/ci-gates-test
 program	test/checkrun-action-test
 program	test/consumer-sync-test
 program	test/consumer-installer-canary
