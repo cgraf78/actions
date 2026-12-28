@@ -1175,9 +1175,10 @@ contracts() {
   local workflow
 
   # Third-party pins stay consistent but never absolute: Dependabot bumps
-  # every site of one action in a single PR, so per-site SHAs would break
-  # every bump. Agreement plus immutable SHAs is the enforced invariant;
-  # version review happens on the bump PR itself.
+  # every site of one action in a single PR because dependabot.yml scans
+  # "/" plus "/.github/actions/*" grouped by dependency-name, so per-site
+  # SHAs would break every bump. Agreement plus immutable SHAs is the
+  # enforced invariant; version review happens on the bump PR itself.
   "$root/test/check-uses-pins.sh" "$root"
 
   check '(.on | has("workflow_call"))' dependabot-automerge.yml
@@ -1780,7 +1781,9 @@ contracts() {
   done
 
   yq -e '.updates[] | select(."package-ecosystem" == "github-actions") |
-    [(.directory == "/"),
+    [((.directories | length) == 2 and (.directories | contains(["/", "/.github/actions/*"]))),
+     ((.groups | length) == 1),
+     ([.groups[] | select(."group-by" == "dependency-name")] | length == 1),
      (.schedule.interval == "weekly"),
      (.schedule.day == "monday"),
      (.schedule.time == "07:00"),

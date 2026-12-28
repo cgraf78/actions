@@ -5,9 +5,12 @@
 # Third-party pin policy for GitHub workflows and composite actions: every
 # third-party `uses:` ref must be an immutable 40-char SHA, and all use
 # sites of one action repository must agree on a single SHA. Dependabot
-# bumps every site of one action in a single PR, so agreement (not an
-# absolute SHA) is the invariant that survives version bumps. Version
-# review happens on the bump PR itself.
+# bumps every site of one action in a single PR only because
+# .github/dependabot.yml scans both "/" and "/.github/actions/*" and
+# groups by dependency-name across directories (directory "/" alone
+# misses composite actions: actions#238). Agreement (not an absolute
+# SHA) is the invariant that survives version bumps. Version review
+# happens on the bump PR itself.
 #
 # Local (`./...`) references are unpinned by design and self
 # (`cgraf78/actions@...`) references follow .github/cgraf78-actions.lock

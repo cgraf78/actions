@@ -1,7 +1,17 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # "/" scans .github/workflows plus a root action.yml only; composite
+    # actions under .github/actions/* need their own glob or their
+    # third-party pins never bump (actions#238 partial bump). group-by
+    # keeps one PR per action across every directory, preserving the
+    # uses-pins agreement invariant.
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    groups:
+      actions:
+        group-by: "dependency-name"
     schedule:
       interval: "weekly"
       day: "monday"
