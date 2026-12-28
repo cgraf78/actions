@@ -21,6 +21,7 @@ run_step() {
   local name=$1
   local scenario=$2
   local step_name=$3
+  local want=${4:-0} status=0
   local case_dir="$tmp/$name"
   mkdir -p "$case_dir/bin"
   : >"$case_dir/calls"
@@ -60,10 +61,12 @@ case "$1:$2" in
     [[ "$state" == draft ]] && printf 'true\n' || printf 'false\n'
     ;;
   release:create)
+    [[ "$scenario" != create-refused ]] || exit 1
     printf 'draft\n' >"$FAKE_DIR/state"
     [[ "$scenario" != create-ambiguous ]] || exit 124
     ;;
   release:edit)
+    [[ "$scenario" != publish-refused ]] || exit 1
     printf 'published\n' >"$FAKE_DIR/state"
     [[ "$scenario" != publish-ambiguous ]] || exit 124
     ;;
@@ -72,7 +75,10 @@ esac
 EOF
   chmod +x "$case_dir/bin/gh" "$case_dir/bin/timeout"
 
-  [[ "$scenario" != publish-* ]] || printf 'draft\n' >"$case_dir/state"
+  case "$scenario" in
+    publish-*) printf 'draft\n' >"$case_dir/state" ;;
+    create-published) printf 'published\n' >"$case_dir/state" ;;
+  esac
   STEP_NAME=$step_name yq -r \
     '.jobs[].steps[] | select(.name == strenv(STEP_NAME)).run' \
     "$workflow" >"$case_dir/step.sh"
@@ -88,8 +94,9 @@ EOF
     RELEASE_GH_RETRY_DELAYS=0,0 \
     RELEASE_TITLE='' \
     TAG=v1 \
-    bash "$case_dir/step.sh" >"$case_dir/stdout" 2>"$case_dir/stderr" ||
-    fail "$name failed: $(<"$case_dir/stderr")"
+    bash "$case_dir/step.sh" >"$case_dir/stdout" 2>"$case_dir/stderr" || status=$?
+  [[ "$status" == "$want" ]] ||
+    fail "$name ended with $status, not $want: $(<"$case_dir/stderr")"
   CASE_DIR=$case_dir
 }
 
@@ -98,6 +105,14 @@ run_step create-ambiguous create-ambiguous 'Create draft release'
   fail 'ambiguous create was repeated'
 [[ $(grep -c '^gh release view ' "$CASE_DIR/calls") -ge 2 ]] ||
   fail 'ambiguous create was not reconciled'
+# Published at once, a release would be public before its files are there.
+grep -q '^gh release create v1 .*--draft' "$CASE_DIR/calls" ||
+  fail 'the release was not created as a draft'
+
+run_step create-refused create-refused 'Create draft release' 1
+run_step create-published create-published 'Create draft release' 1
+! grep -q '^gh release create ' "$CASE_DIR/calls" ||
+  fail 'a published release was created again'
 
 run_step create-view-timeout create-view-timeout 'Create draft release'
 [[ $(grep -c '^gh release create ' "$CASE_DIR/calls") -eq 1 ]] ||
@@ -112,5 +127,7 @@ run_step publish-ambiguous publish-ambiguous 'Publish draft release'
   fail 'ambiguous publish was not reconciled'
 grep -q '^timeout -k 5 120 gh release edit ' "$CASE_DIR/calls" ||
   fail 'release edit was not bounded'
+
+run_step publish-refused publish-refused 'Publish draft release' 1
 
 printf 'release gh command tests passed\n'

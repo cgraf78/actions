@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+
+# The promises that a green result rests on. A weakened gate shows in no healthy
+# run, neither here nor in a consumer, so every gate is spelled out: a change of
+# one needs a change here.
+
+set -euo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
+
+root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root/.github/workflows"
+
+parsed=$(mktemp)
+trap 'rm -f "$parsed"' EXIT
+for workflow in *.yml ../actions/*/action.yml; do
+  printf '%s\t' "$workflow"
+  yq -o=json -I=0 '.' "$workflow"
+done >"$parsed"
+
+python3 - "$parsed" <<'PY'
+import itertools
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+workflows, actions = {}, {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    name, text = line.split("\t", 1)
+    if name.startswith("../actions/"):
+        actions[name.split("/")[2]] = json.loads(text)
+    else:
+        workflows[name] = json.loads(text)
+problems = []
+
+
+def expect(what, got, want):
+    if got != want:
+        problems.append(f"{what}: {got!r}, not {want!r}")
+
+
+# Steps that may fail without failing their job. None of them checks anything.
+TOLERATED = {
+    ("_rust-platforms.yml", "select-platforms", "Skip macOS if a pull request proved these files"),
+    ("_shell-platforms.yml", "select-platforms", "Skip macOS if a pull request proved these files"),
+    ("rust-ci.yml", "record-macos-proof", "Record that macOS passed"),
+    ("shell-ci.yml", "record-macos-proof", "Record that macOS passed"),
+    ("rust-ci.yml", "rustsec", "Restore pinned cargo-audit"),
+    ("rust-ci.yml", "rustsec", "Save pinned cargo-audit"),
+    ("checkrun", "action", "Install pinned Mise"),
+    # Fails on purpose; the next step demands it.
+    ("test.yml", "matrix-contract", "invalid"),
+}
+MAY_FAIL = {("rust-ci.yml", "record-macos-proof"), ("shell-ci.yml", "record-macos-proof")}
+tolerated, may_fail = set(), set()
+for name, workflow in workflows.items():
+    for job, body in workflow["jobs"].items():
+        if body.get("continue-on-error"):
+            may_fail.add((name, job))
+        for step in body.get("steps", []):
+            if step.get("continue-on-error"):
+                tolerated.add((name, job, step.get("name") or step.get("id")))
+for name, action in actions.items():
+    for step in action["runs"].get("steps", []):
+        if step.get("continue-on-error"):
+            tolerated.add((name, "action", step.get("name") or step.get("id")))
+        expect(f"action {name} forgives its script", re.findall(r"\.sh\b[^\n]*\|\|[^\n]*", step.get("run", "")), [])
+expect("steps with continue-on-error", sorted(tolerated), sorted(TOLERATED))
+expect("jobs with continue-on-error", sorted(may_fail), sorted(MAY_FAIL))
+
+# Every step that runs a command of the caller, and its condition.
+COMMANDS = {
+    ("_shell-platforms.yml", "platform", "Run tests"): None,
+    ("_rust-platforms.yml", "platform", "Run repo setup"): "inputs.setup-command != ''",
+    ("_rust-platforms.yml", "platform", "Run Rust tests"): None,
+    ("rust-ci.yml", "quality", "Run repo setup"): "inputs.setup-command != ''",
+    ("rust-ci.yml", "quality", "Check formatting"): "inputs.fmt-command != ''",
+    ("rust-ci.yml", "quality", "Lint"): "inputs.clippy-command != ''",
+    ("rust-ci.yml", "quality", "Build release binary"): "inputs.build-command != ''",
+    ("rust-ci.yml", "quality", "Prepare package smoke"):
+        "inputs.package-smoke-command != '' && inputs.package-smoke-setup-command != ''",
+    ("rust-ci.yml", "quality", "Smoke release package"): "inputs.package-smoke-command != ''",
+    ("rust-ci.yml", "quality", "Check public docs"): "inputs.doc-command != ''",
+    ("rust-ci.yml", "quality", "Check minimum supported Rust"): "inputs.msrv-toolchain != '' && inputs.msrv-command != ''",
+    ("rust-ci.yml", "rustsec", "Audit the committed dependency graph"): None,
+    ("rust-ci.yml", "android-package", "Build and smoke Android package"): None,
+    ("_termux-ci.yml", "termux", "Prepare host artifacts"): "inputs.host-command != ''",
+    ("_termux-ci.yml", "termux", "Prepare Termux host runner"): None,
+    ("bash32-ci.yml", "smoke", "Verify stock Bash resolver failure"):
+        "inputs.provision_modern_bash && inputs.pre_provision_command != ''",
+    ("bash32-ci.yml", "smoke", "Run Bash 3.2 smoke"): None,
+    ("rust-release.yml", "create-release", "Run repo setup"): "inputs.setup-command != ''",
+    ("rust-release.yml", "create-release", "Validate tag version"): None,
+    ("rust-release.yml", "build", "Run repo setup"): "matrix.enabled && inputs.setup-command != ''",
+    ("rust-release.yml", "build", "Package archive"): "matrix.enabled",
+    ("rust-release.yml", "build", "Smoke install"): "matrix.enabled && inputs.smoke-command != ''",
+}
+# Not run below: workflow-contract-test runs what the first one writes, and the
+# second one has its own cases.
+OWN_TEST = {("_termux-ci.yml", "termux", "Prepare Termux host runner"), ("rust-release.yml", "create-release", "Validate tag version")}
+# A variable X_COMMAND holds the input `x-command`; these differ.
+SHARDED = "${{ matrix.shard && matrix['shard-command'] || inputs.test-command }}"
+INPUTS = {
+    ("_shell-platforms.yml", "TEST_COMMAND"): SHARDED,
+    ("_rust-platforms.yml", "TEST_COMMAND"): SHARDED,
+    ("_termux-ci.yml", "TERMUX_CI_COMMAND"): "${{ matrix.shard.command || inputs.command }}",
+    ("bash32-ci.yml", "PRE_PROVISION_COMMAND"): "${{ inputs.pre_provision_command }}",
+    ("bash32-ci.yml", "BASH32_COMMAND"): "${{ inputs.command }}",
+}
+# The one job around those steps that may be left out.
+JOB_CONDITIONS = {("rust-ci.yml", "rustsec"): "inputs.audit-command != ''"}
+# A call passes on the input of the same name; these differ.
+PASSED_ON = {
+    ("shell-ci.yml", "termux", "command"): "${{ inputs.termux-command != '' && inputs.termux-command || inputs.test-command }}",
+    ("rust-ci.yml", "termux", "command"): "${{ inputs.termux-command }}",
+    ("shell-ci.yml", "termux", "host-command"): "${{ inputs.termux-host-command }}",
+    ("rust-ci.yml", "termux", "host-command"): "${{ inputs.termux-host-command }}",
+}
+
+
+def run_step(step, variables):
+    """Run a step as the runner would, in an empty folder; its status, and whether the command ran."""
+    shell = {None: "bash -e {0}", "bash": "bash --noprofile --norc -eo pipefail {0}"}.get(step.get("shell"), step.get("shell"))
+    with tempfile.TemporaryDirectory() as folder:
+        script = os.path.join(folder, "step.sh")
+        with open(script, "w", encoding="utf-8") as out:
+            out.write(step["run"])
+        done = subprocess.run(
+            [word.replace("{0}", script) for word in shell.split()], cwd=folder, capture_output=True, text=True,
+            env={"PATH": os.environ["PATH"], "WORKING_DIRECTORY": ".", **variables},
+        )
+        return done.returncode, os.path.exists(os.path.join(folder, "ran"))
+
+
+seen = set()
+for name, workflow in workflows.items():
+    if name == "mise-lock-refresh.yml":
+        continue  # It proposes a change; the pull request is what gets tested.
+    for job, body in workflow["jobs"].items():
+        # A workflow that passes a command on must pass on the same one.
+        if body.get("uses", "").startswith("./") and name != "test.yml":
+            expect(f"{name} {job} condition", body.get("if"), None)
+            for key, value in body.get("with", {}).items():
+                if key.endswith("command"):
+                    expect(f"{name} {job} {key}", value, PASSED_ON.get((name, job, key), "${{ inputs." + key + " }}"))
+        for step in body.get("steps", []):
+            variables = {k: v for k, v in step.get("env", {}).items() if k.endswith("_COMMAND")}
+            if not variables:
+                continue
+            key = (name, job, step.get("name"))
+            seen.add(key)
+            if key not in COMMANDS:
+                problems.append(f"unknown step with a command of the caller: {key}")
+                continue
+            expect(f"{key} condition", step.get("if"), COMMANDS[key])
+            expect(f"{key} job condition", body.get("if"), JOB_CONDITIONS.get((name, job)))
+            for variable, value in variables.items():
+                default = "${{ inputs." + variable.lower().replace("_", "-") + " }}"
+                expect(f"{key} {variable}", value, INPUTS.get((name, variable), default))
+            if key in OWN_TEST:
+                continue
+            (variable,) = variables
+            expect(f"{key} runs its command", run_step(step, {variable: ": >ran"}), (0, True))
+            # Neither the last line nor the end of a pipe may hide a failure.
+            for command in ("exit 3", "false\n:", "false | :"):
+                expect(f"{key} fails with {command!r}", run_step(step, {variable: command})[0] != 0, True)
+expect("missing steps with a command of the caller", sorted(set(COMMANDS) - seen), [])
+
+# Without the list of platforms no platform runs.
+for name in ("_shell-platforms.yml", "_rust-platforms.yml"):
+    expect(f"{name} select-platforms condition", workflows[name]["jobs"]["select-platforms"].get("if"), None)
+
+emulator = [x for x in workflows["_termux-ci.yml"]["jobs"]["termux"]["steps"] if "script" in x.get("with", {})]
+expect("Termux emulator steps", [(x.get("if"), x["with"]["script"]) for x in emulator], [(None, 'bash "$RUNNER_TEMP/termux-ci-host.sh"')])
+
+# Only a tag that names this version is released.
+(tag_step,) = [x for x in workflows["rust-release.yml"]["jobs"]["create-release"]["steps"] if x.get("name") == "Validate tag version"]
+for tag_command, version_command, passes in (
+    ("", "echo 1.0", True), ("", "echo 2.0", False), ("", "echo 1.0; false", False),
+    ("echo v1.0", "false", True), ("echo v2.0", "echo 1.0", False), ("echo v1.0; false", "echo 1.0", False),
+):
+    status, _ = run_step(tag_step, {"TAG": "v1.0", "TAG_PREFIX": "v", "TAG_COMMAND": tag_command, "VERSION_COMMAND": version_command})
+    expect(f"release of v1.0 with {tag_command!r} and {version_command!r} passes", status == 0, passes)
+
+# The one job that callers require: only the results it stands for, all of them.
+RESULT = re.compile(r"\$\{\{ needs\.([a-z-]+)\.result \}\}")
+for name in ("shell-ci.yml", "rust-ci.yml", "termux-ci.yml"):
+    jobs = workflows[name]["jobs"]
+    required = jobs["required"]
+    needs = required["needs"] if isinstance(required["needs"], list) else [required["needs"]]
+    expect(f"{name} Required needs", sorted(needs), sorted(set(jobs) - {"required", "record-macos-proof"}))
+    expect(f"{name} Required condition", required.get("if"), "${{ always() }}")
+    expect(f"{name} Required steps", len(required["steps"]), 1)
+    results = {k: m[1] for k, v in required["env"].items() if (m := RESULT.fullmatch(v))}
+    switches = sorted(set(required["env"]) - set(results))
+    expect(f"{name} Required results", sorted(results.values()), sorted(needs))
+    optional = {x.removesuffix("_ENABLED") + "_RESULT" for x in switches}
+    expect(f"{name} optional jobs", sorted(results[x] for x in optional), sorted(j for j in needs if jobs[j].get("if")))
+    for on in itertools.product(("true", "false"), repeat=len(switches)):
+        enabled = dict(zip(switches, on))
+        good = {
+            x: "skipped" if enabled.get(x.removesuffix("_RESULT") + "_ENABLED") == "false" else "success"
+            for x in results
+        }
+        cases = [(good, True)]
+        for x in results:
+            cases += [({**good, x: y}, False) for y in ("success", "failure", "cancelled", "skipped", "") if y != good[x]]
+        for values, passes in cases:
+            done = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", required["steps"][0]["run"]],
+                env={"PATH": os.environ["PATH"], **enabled, **values}, capture_output=True, text=True,
+            )
+            expect(f"{name} Required with {enabled} {values} passes", done.returncode == 0, passes)
+
+# A release is published only behind every build.
+release = workflows["rust-release.yml"]["jobs"]
+expect("release build needs", release["build"].get("needs"), "create-release")
+expect("release build condition", release["build"].get("if"), None)
+for wanted in ("Select release assets", "Attest release assets", "Upload release assets"):
+    found = [x.get("if") for x in release["build"]["steps"] if x.get("name") == wanted]
+    expect(f"release step {wanted!r} conditions", found, ["matrix.enabled"])
+expect("release publish needs", release["publish-release"].get("needs"), "build")
+expect("release publish condition", release["publish-release"].get("if"), "inputs.publish")
+legs = {x["asset-platform"]: x["enabled"] for x in release["build"]["strategy"]["matrix"]["include"]}
+ALWAYS = dict.fromkeys(("linux-x86_64-musl", "linux-aarch64-musl", "macos-x86_64", "macos-aarch64"), True)
+expect("release platforms", legs, ALWAYS | {x: "${{ inputs." + x + " }}" for x in ("android-aarch64", "android-x86_64")})
+
+# A suite that CI never runs proves nothing.
+NOT_IN_CI = {
+    "checkout-installer-development-test",  # checkout-installer-test starts it.
+    "checkout-installer-network-test",  # Needs the network and real repositories.
+}
+runs = json.dumps(workflows["test.yml"]["jobs"])
+suites = {x for x in os.listdir("../../test") if x.endswith("-test")}
+expect("suites that CI does not run", sorted(x for x in suites if not re.search(rf"test/{re.escape(x)}(?![\w.-])", runs)), sorted(NOT_IN_CI))
+
+for line in re.findall(r"test/[\w.-]+-test\b[^\n]*", "\n".join(x.get("run", "") for b in workflows["test.yml"]["jobs"].values() for x in b.get("steps", []))):
+    expect(f"nothing forgives {line!r}", "||" in line, False)
+
+# A suite must end on a signal. With one trap for the end and the signals it only
+# cleans up and runs on without its stand-ins, and reaches the real host.
+for x in sorted(suites):
+    with open(f"../../test/{x}", encoding="utf-8") as suite:
+        expect(f"{x}: traps that do not end it", re.findall(r"^trap (?=.*\bEXIT\b)(?=.*\b(?:HUP|INT|TERM)\b).*", suite.read(), re.M), [])
+
+for problem in problems:
+    print(f"ci-gates-test: {problem}", file=sys.stderr)
+sys.exit(bool(problems))
+PY
+printf 'ci-gates-test: ok\n'

@@ -912,7 +912,8 @@ out=$(DOT_TEST_DOT_RELEASE_TAG=$release_tag \
 # A failed fetch must report its own error and return cleanly through the
 # public wrapper. A stale RETURN trap would instead rerun cleanup with its
 # local variable out of scope and abort the caller with `unbound variable`.
-printf '0000  dot-%s-linux-x86_64-musl.tar.gz\n' "$release_tag" \
+# A well-formed digest: a malformed one is refused before the comparison.
+printf '%064d  dot-%s-linux-x86_64-musl.tar.gz\n' 0 "$release_tag" \
   >"$assets/dot-$release_tag-linux-x86_64-musl.tar.gz.sha256"
 # shellcheck disable=SC2016 # The child shell expands its own arguments.
 out=$(DOT_TEST_DOT_RELEASE_TAG=$release_tag release bash -c \
