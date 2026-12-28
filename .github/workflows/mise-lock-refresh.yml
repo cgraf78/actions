@@ -25,6 +25,11 @@ on:
         required: false
         type: string
         default: "2026.7.11"
+      take_now:
+        description: Tools, by their names in the configuration and separated by commas, whose newest release is taken without the seven-day wait. For an urgent security fix.
+        required: false
+        type: string
+        default: ""
     secrets:
       deploy_key:
         description: Repository-scoped write deploy key used to trigger protected pull request checks.
@@ -72,6 +77,19 @@ jobs:
           MISE_CONFIG_FILE: ${{ inputs.mise_config_file }}
           MISE_GITHUB_TOKEN: ${{ github.token }}
           MISE_LOCK_FILE: ${{ inputs.mise_lock_file }}
+          # A release waits seven days before a refresh takes it, because the
+          # update merges by itself and a hijacked release needs time to be
+          # noticed. Mise's own default is one day.
+          # - Only this step waits. `mise install` takes the locked version at
+          #   any age, in CI and on every machine.
+          # - A locked version that is younger stays; it is never taken back.
+          # - For an urgent security fix, run the calling workflow by hand with
+          #   `take_now` naming the tool. The other tools still wait. This is
+          #   also the way for a new tool that has only young releases.
+          # - Mise cannot hold back a release whose date it does not know and
+          #   takes it at once. The `aqua:` and `github:` tools have dates.
+          MISE_MINIMUM_RELEASE_AGE: 7d
+          TAKE_NOW: ${{ inputs.take_now }}
           VERIFY_COMMAND: ${{ inputs.verify_command }}
         run: |
           set -euo pipefail
@@ -97,6 +115,22 @@ jobs:
           git --literal-pathspecs ls-files --error-unmatch -- "$MISE_LOCK_FILE" >/dev/null
           base_sha=$(git rev-parse HEAD)
 
+          # Mise ignores a name it does not know, and the fix would wait.
+          MISE_MINIMUM_RELEASE_AGE_EXCLUDES=$(python3 - "$MISE_CONFIG_FILE" "$TAKE_NOW" <<'PY'
+          import sys
+          import tomllib
+
+          with open(sys.argv[1], "rb") as config:
+              tools = tomllib.load(config).get("tools", {})
+          names = [name.strip() for name in sys.argv[2].split(",") if name.strip()]
+          unknown = sorted(set(names) - set(tools))
+          if unknown:
+              raise SystemExit(f"take_now names tools that the Mise config does not have: {', '.join(unknown)}")
+          print(",".join(names))
+          PY
+          )
+          export MISE_MINIMUM_RELEASE_AGE_EXCLUDES
+
           mise_config_root=$(dirname "$MISE_CONFIG_FILE")
           export MISE_GLOBAL_CONFIG_FILE="$GITHUB_WORKSPACE/$MISE_CONFIG_FILE"
           export MISE_GLOBAL_CONFIG_ROOT="$GITHUB_WORKSPACE/$mise_config_root"
@@ -104,8 +138,66 @@ jobs:
 
           # Resolve from the manifest so fuzzy selectors move forward and tools
           # removed from the manifest cannot survive as stale lock entries.
+          old_lock=$(mktemp "$RUNNER_TEMP/mise-old-lock.XXXXXX")
+          kept=$(mktemp "$RUNNER_TEMP/mise-kept.XXXXXX")
+          trap 'rm -f -- "$old_lock" "$kept"' EXIT
+          cat -- "$MISE_LOCK_FILE" >"$old_lock"
           : >"$MISE_LOCK_FILE"
           mise lock --global
+
+          # The wait would take back a tool whose locked version is younger, such
+          # as one that `take_now` brought in. Resolve again with those entries
+          # in place. Mise drops an entry that the manifest no longer allows, so
+          # a lower pin there still wins, and a version that its project has
+          # withdrawn is not kept. Once it is old enough, a version gets no help.
+          python3 - "$old_lock" "$MISE_LOCK_FILE" >"$kept" <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+
+          def read_tools(path):
+              """Map each tool to its lock entries as text and its versions."""
+              tools, current = {}, None
+              with open(path, encoding="utf-8") as lock:
+                  for line in lock:
+                      if header := re.match(r'\[+tools\.(?:"([^"]+)"|([^".\]]+))', line):
+                          current = tools.setdefault(header[1] or header[2], ([], set()))
+                      elif line.startswith("["):
+                          current = None
+                      if current is not None:
+                          current[0].append(line)
+                          if version := re.match(r'version = "(.*)"', line):
+                              current[1].add(version[1])
+              return tools
+
+
+          def released(tool, **age):
+              return set(subprocess.run(
+                  ["mise", "ls-remote", tool], env={**os.environ, **age},
+                  check=True, stdout=subprocess.PIPE, text=True,
+              ).stdout.split())
+
+
+          old, new = read_tools(sys.argv[1]), read_tools(sys.argv[2])
+          now = os.environ["MISE_MINIMUM_RELEASE_AGE_EXCLUDES"].split(",")
+          for tool, (entry, versions) in old.items():
+              if tool not in new or tool in now or versions == new[tool][1]:
+                  continue
+              names = ", ".join(sorted(versions))
+              if versions <= released(tool):
+                  continue
+              if versions <= released(tool, MISE_MINIMUM_RELEASE_AGE="0s"):
+                  print(f"{tool}: keeping {names}, younger than the waiting period", file=sys.stderr)
+                  sys.stdout.writelines(entry)
+              else:
+                  print(f"{tool}: {names} was withdrawn; going back", file=sys.stderr)
+          PY
+          if [[ -s "$kept" ]]; then
+            cat -- "$kept" >"$MISE_LOCK_FILE"
+            mise lock --global
+          fi
 
           if [[ -n "$VERIFY_COMMAND" ]]; then
             eval "$VERIFY_COMMAND"
@@ -115,7 +207,7 @@ jobs:
           # HEAD can hide a staged change that the worktree then reverses.
           # Check Git's exit before accepting any of its NUL-delimited output.
           entries=$(mktemp "$RUNNER_TEMP/mise-paths.XXXXXX")
-          trap 'rm -f -- "$entries"' EXIT
+          trap 'rm -f -- "$old_lock" "$kept" "$entries"' EXIT
           git status --porcelain=v1 -z --untracked-files=all --no-renames >"$entries"
           unexpected=false
           while IFS= read -r -d '' entry; do
@@ -172,6 +264,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MISE_LOCK_FILE: ${{ inputs.mise_lock_file }}
       PROJECT_NAME: ${{ inputs.project_name }}
+      TAKE_NOW: ${{ inputs.take_now }}
       UPDATE_BRANCH: automation/mise-lock-refresh
     steps:
       - name: Require the repository-scoped deploy key
@@ -255,7 +348,8 @@ jobs:
             "" \
             "Summary" \
             "" \
-            "- re-resolve every fuzzy selector from the committed Mise config" \
+            "- re-resolve every fuzzy selector from the committed Mise config;" \
+            "  a new release waits for seven days${TAKE_NOW:+, except for $TAKE_NOW}" \
             "- remove stale lock entries no longer present in the config" \
             "- auto-merge only after the repository's protected CI passes" \
             "" \

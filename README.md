@@ -59,9 +59,10 @@ jobs:
 
 The caller owns the `schedule` and `workflow_dispatch` triggers. Configure the
 deploy key with write access to only that repository, enable auto-merge, and
-require the ordinary CI contexts on the default branch. An optional
-`verify_command` can run repository-specific lock validation before any write
-permission is available.
+require the ordinary CI contexts on the default branch. A refresh takes only
+releases that are at least seven days old; `take_now` lets an urgent security
+fix through at once. An optional `verify_command` can run repository-specific
+lock validation before any write permission is available.
 
 ### `shell-ci.yml`
 

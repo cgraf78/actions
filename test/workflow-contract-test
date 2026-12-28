@@ -497,6 +497,7 @@ def check_case(label, verify, succeeds, *, lock_file="mise.lock"):
             "GITHUB_OUTPUT": str(root / "outputs"),
             "MISE_CONFIG_FILE": "mise.toml",
             "MISE_LOCK_FILE": lock_file,
+            "TAKE_NOW": "",
             "VERIFY_COMMAND": verify,
         }
         (repo / "mise.toml").write_text("[tools]\n")
@@ -544,6 +545,125 @@ check_case(
     False,
 )
 check_case("literal lock preflight", "", False, lock_file="mise[.]lock")
+PY
+}
+
+# A refresh merges by itself, so it takes only releases that are seven days old,
+# never takes a tool back for that, and has a way for an urgent fix.
+check_mise_waiting_period() {
+  local refresh age
+  refresh=$(yq -r '.jobs.resolve.steps[] | select(.name == "Refresh and validate lockfile").run' \
+    "$root/.github/workflows/mise-lock-refresh.yml")
+  age=$(yq -r '.jobs.resolve.steps[] | select(.name == "Refresh and validate lockfile").env.MISE_MINIMUM_RELEASE_AGE' \
+    "$root/.github/workflows/mise-lock-refresh.yml")
+  python3 - "$refresh" "$age" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+# Like Mise: keep a locked version that fits the request, else take the newest
+# release that is old enough or whose tool is exempt.
+FAKE_MISE = r'''#!/usr/bin/env python3
+import os, re, sys, tomllib
+releases = {
+    "a": [("1.9", 30), ("1.10", 8), ("1.11", 2)],
+    "aqua:x/b": [("2.0", 30), ("2.1", 3), ("2.2", 1)],
+    "renamed": [("2026-12-18", 60), ("1.0", 20), ("1.1", 2)],
+    "two": [("1.9", 30), ("1.10", 2), ("2.0", 30), ("2.1", 8)],
+}
+days = int(re.fullmatch(r"([0-9]+)[ds]", os.environ["MISE_MINIMUM_RELEASE_AGE"])[1])
+exempt = os.environ.get("MISE_MINIMUM_RELEASE_AGE_EXCLUDES", "").split(",")
+if sys.argv[1] == "ls-remote":
+    if os.environ.get("FAKE_LS_REMOTE_FAILS"):
+        raise SystemExit(7)
+    print(*(v for v, age in releases[sys.argv[2]] if age >= days), sep="\n")
+    raise SystemExit
+assert sys.argv[1:] == ["lock", "--global"], sys.argv
+lock_file = os.environ["MISE_LOCK_FILE"]
+locked = re.findall(r'\[\[tools\."?([^"\]]+)"?\]\]\nversion = "(.*)"', open(lock_file).read())
+with open(os.environ["MISE_CONFIG_FILE"], "rb") as file:
+    config = tomllib.load(file)["tools"]
+entries = [(tool, version) for tool, version in locked if tool not in config]  # Mise does not clean up.
+for tool, wants in config.items():
+    for want in [wants] if isinstance(wants, str) else wants:
+        fits = lambda v: want == "latest" or v == want or v.startswith(want + ".")
+        kept = [v for t, v in locked if t == tool and fits(v)]
+        entries.append((tool, (kept or [v for v, age in releases[tool] if fits(v) and (age >= days or tool in exempt)])[-1]))
+with open(lock_file, "w") as out:
+    for tool, version in entries:
+        key = tool if tool.isalnum() else f'"{tool}"'
+        out.write(f'[[tools.{key}]]\nversion = "{version}"\n\n[tools.{key}."platforms.linux-x64"]\nurl = "{version}"\n\n')
+'''
+
+
+def entries(tools):
+    return "".join(entry(tool, v) for tool, vs in tools.items() for v in ([vs] if isinstance(vs, str) else vs))
+
+
+def entry(tool, version):
+    key = tool if tool.isalnum() else f'"{tool}"'
+    return f'[[tools.{key}]]\nversion = "{version}"\n\n[tools.{key}."platforms.linux-x64"]\nurl = "{version}"\n\n'
+
+
+def check(label, config, locked, wanted, take_now="", **more):
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        repo = root / "repo"
+        repo.mkdir()
+        (root / "mise").write_text(FAKE_MISE)
+        (root / "mise").chmod(0o700)
+        env = {
+            "PATH": f"{scratch}:{os.environ['PATH']}", "HOME": scratch,
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+            "RUNNER_TEMP": scratch, "GITHUB_WORKSPACE": str(repo), "GITHUB_OUTPUT": str(root / "outputs"),
+            "MISE_CONFIG_FILE": "mise.toml", "MISE_LOCK_FILE": "mise.lock", "VERIFY_COMMAND": "",
+            "MISE_MINIMUM_RELEASE_AGE": sys.argv[2], "TAKE_NOW": take_now, **more,
+        }
+        (repo / "mise.toml").write_text("[tools]\n" + "".join(f'"{t}" = {json.dumps(v)}\n' for t, v in config.items()))
+        (repo / "mise.lock").write_text(entries(locked))
+        for args in (["init", "-q", "--template="], ["add", "."],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "seed"]):
+            subprocess.run(["git", "-C", repo, *args], env=env, check=True)
+        done = subprocess.run(["bash", "-c", sys.argv[1]], cwd=repo, env=env, capture_output=True, text=True)
+        got = (repo / "mise.lock").read_text() if done.returncode == 0 else None
+        want = None if wanted is None else entries(wanted)
+        if got != want:
+            raise SystemExit(f"Mise refresh: {label}: got {got!r}, not {want!r}: {done.stderr}")
+        left = [path.name for path in root.iterdir() if re.match("mise-(old|kept|paths)", path.name)]
+        if left:
+            raise SystemExit(f"Mise refresh: {label}: left {left}")
+
+
+if sys.argv[2] != "7d":
+    raise SystemExit(f"Mise refresh: the waiting period is {sys.argv[2]}, not 7d")
+latest = {"a": "latest", "aqua:x/b": "latest"}
+check("a release of eight days is taken, one of two days waits", latest,
+      {"a": "1.9", "aqua:x/b": "2.0"}, {"a": "1.10", "aqua:x/b": "2.0"})
+check("a younger locked version stays, others move", latest,
+      {"a": "1.9", "aqua:x/b": "2.1"}, {"a": "1.10", "aqua:x/b": "2.1"})
+check("a new tool gets a release that is old enough", latest, {"a": "1.10"}, {"a": "1.10", "aqua:x/b": "2.0"})
+check("a lower pin wins over a younger locked version", {"a": "1.9"}, {"a": "1.11"}, {"a": "1.9"})
+check("a removed tool does not survive", {"a": "latest"}, {"a": "1.11", "aqua:x/b": "2.1"}, {"a": "1.11"})
+check("a withdrawn version is not kept", latest, {"a": "1.12", "aqua:x/b": "2.0"}, {"a": "1.10", "aqua:x/b": "2.0"})
+check("an urgent fix is taken at once, alone", latest,
+      {"a": "1.10", "aqua:x/b": "2.0"}, {"a": "1.10", "aqua:x/b": "2.2"}, take_now="aqua:x/b")
+check("an urgent fix replaces a young locked version", latest,
+      {"a": "1.11", "aqua:x/b": "2.1"}, {"a": "1.11", "aqua:x/b": "2.2"}, take_now="aqua:x/b")
+check("two urgent fixes", latest,
+      {"a": "1.10", "aqua:x/b": "2.0"}, {"a": "1.11", "aqua:x/b": "2.2"}, take_now=" a, aqua:x/b ")
+# Its old versions look higher than the new ones; that must not hold it for ever.
+check("a tool that changed its version scheme moves on", {"renamed": "latest"}, {"renamed": "2026-12-18"}, {"renamed": "1.0"})
+check("a tool that changed its version scheme gets an urgent fix", {"renamed": "latest"},
+      {"renamed": "2026-12-18"}, {"renamed": "1.1"}, take_now="renamed")
+check("both versions of a tool stay while one is young", {"two": ["1", "2"]}, {"two": ["1.10", "2.0"]}, {"two": ["1.10", "2.0"]})
+check("both versions of a tool move on", {"two": ["1", "2"]}, {"two": ["1.9", "2.0"]}, {"two": ["1.9", "2.1"]})
+check("unknown ages stop the refresh", latest, {"a": "1.11"}, None, FAKE_LS_REMOTE_FAILS="1")
+check("an unknown name for an urgent fix", latest, {"a": "1.10"}, None, take_now="aqua:x/bb")
 PY
 }
 
@@ -1302,6 +1422,10 @@ contracts() {
   check '.on.workflow_call.inputs.verify_command.required == false' mise-lock-refresh.yml
   check '.on.workflow_call.inputs.verify_command.type == "string"' mise-lock-refresh.yml
   check '.on.workflow_call.inputs.mise_version.default == "2026.7.11"' mise-lock-refresh.yml
+  check '.on.workflow_call.inputs.take_now.required == false' mise-lock-refresh.yml
+  check '.on.workflow_call.inputs.take_now.type == "string"' mise-lock-refresh.yml
+  check '.on.workflow_call.inputs.take_now.default == ""' mise-lock-refresh.yml
+  check '.jobs.resolve.steps[] | select(.name == "Refresh and validate lockfile").env.TAKE_NOW == "${{ inputs.take_now }}"' mise-lock-refresh.yml
   check '.on.workflow_call.secrets.deploy_key.required == true' mise-lock-refresh.yml
   check '(.permissions | length) == 0' mise-lock-refresh.yml
   check '.jobs.resolve.permissions.contents == "read"' mise-lock-refresh.yml
@@ -1966,6 +2090,7 @@ check_android_smoke
 check_no_literal_infra_markers
 check_dependabot_merge
 check_mise_refresh_scope
+check_mise_waiting_period
 check_checkrun_mise_retry
 check_platform_matrices
 check_linux_runner_routing

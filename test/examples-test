@@ -56,6 +56,8 @@ yq -e '
   .jobs.refresh.with.project_name == "Example" and
   .jobs.refresh.with.mise_config_file == ".github/mise/example.toml" and
   .jobs.refresh.with.mise_lock_file == ".github/mise/mise.lock" and
+  .jobs.refresh.with.take_now == "${{ inputs.take_now }}" and
+  .on.workflow_dispatch.inputs.take_now.default == "" and
   .jobs.refresh.secrets.deploy_key == "${{ secrets.MISE_REFRESH_DEPLOY_KEY }}"
 ' "$examples/mise-lock-refresh.yml" >/dev/null
 

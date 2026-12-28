@@ -152,6 +152,29 @@ appropriate.
 | `mise_lock_file` | required | Tracked repository-relative lockfile; it must be the only path changed by resolution and verification. |
 | `verify_command` | `""` | Optional caller-owned Bash snippet run after resolution and before patch creation. |
 | `mise_version` | `2026.7.11` | Exact Mise release used for regeneration. |
+| `take_now` | `""` | Tools, by their config names and separated by commas, whose newest release is taken without the waiting period. |
+
+### Waiting period
+
+An update merges by itself, so a refresh takes only releases that are at least
+seven days old. That gives others time to notice a hijacked release.
+
+- Only the refresh waits. `mise install` takes the locked version at any age, in
+  CI and on every machine.
+- A locked version that is younger stays. Mise alone would take it back, so the
+  workflow keeps its entry, unless the manifest asks for a lower version or the
+  project has withdrawn the release.
+- For an urgent security fix, start the calling workflow by hand and name the
+  tool: `gh workflow run update-mise-lock.yml -f take_now=aqua:astral-sh/ruff`.
+  The caller must declare and pass on that input, as the example does. All other
+  tools still wait. A name that the config does not have is an error. A tool that
+  the config pins to one version needs a change there instead.
+- When all releases of a tool are too young, the refresh fails. Name the tool in
+  `take_now`, or wait.
+- Mise cannot hold back a release whose date it does not know, and takes it at
+  once. Tools from `aqua:` and `github:` have dates.
+- The wait is about new versions. Files that a project replaces in an old release
+  show as a new checksum in the pull request.
 
 ### Secrets
 

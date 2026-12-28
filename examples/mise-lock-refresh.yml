@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 8 * * 1"
   workflow_dispatch:
+    inputs:
+      take_now:
+        description: Tools that skip the seven-day wait, for an urgent security fix (names as in the config, separated by commas)
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -17,5 +22,6 @@ jobs:
       project_name: Example
       mise_config_file: .github/mise/example.toml
       mise_lock_file: .github/mise/mise.lock
+      take_now: ${{ inputs.take_now }}
     secrets:
       deploy_key: ${{ secrets.MISE_REFRESH_DEPLOY_KEY }}
