@@ -132,7 +132,10 @@ done
 if executable=$(type -P setsid); then
   ln -s "$executable" "$tmp/native/setsid"
 fi
-ln -s "$(type -P python3)" "$tmp/python/python3"
+# A host can put a launcher first that runs Python as its child. The supervisor
+# would then stop only the launcher and leave the package command running, so
+# link the interpreter itself, as a macOS runner has it.
+ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$tmp/python/python3"
 
 cat >"$tmp/package-command" <<'EOF'
 #!/bin/sh
