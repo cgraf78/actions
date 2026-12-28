@@ -253,7 +253,7 @@ jobs:
     name: Release asset upload / Bash 3.2
     uses: ./.github/workflows/bash32-ci.yml
     with:
-      command: /bin/bash test/release-asset-upload-test
+      command: /bin/bash test/release-asset-upload-test && /bin/bash test/clean-env-test
 
   release-gh-commands:
     name: Release GitHub commands / Ubuntu
@@ -429,6 +429,10 @@ jobs:
       - name: Test shared capability harness
         shell: bash
         run: test/capability-harness-test
+
+      - name: Test the shared start file of tests
+        shell: bash
+        run: test/clean-env-test
 
       - name: Test generated release installer
         shell: bash

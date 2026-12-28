@@ -18,8 +18,8 @@ caller contract and the source of truth for inputs and outputs.
   `dependabot-automerge-self`.
 - `.github/actions/*`: composite actions used by the workflows.
 - Vendored families that consumers copy into their trees:
-  `release-scripts/`, `capability-harness/`, `release-installer/`,
-  `checkout-installer/`.
+  `release-scripts/`, `capability-harness/`, `test-start/`,
+  `release-installer/`, `checkout-installer/`.
 - `consumer-ci/`: `sync.sh`, `vendor-scripts.sh`, and the self-pin scripts.
 - `examples/`: copyable caller templates. `docs/superpowers/` holds old
   planning notes; don't add to it.
@@ -47,9 +47,9 @@ touches:
   audits `action.yml` and `action.yaml` under `.github/actions/*/`.
 - Every `test/*-test` named in `.github/workflows/test.yml`, plus
   `test/consumer-installer-canary all`.
-- `test/release-installer-test`, `test/checkout-installer-test`, and
-  `test/release-asset-upload-test` also run under macOS stock `/bin/bash`
-  3.2 in separate jobs.
+- `test/release-installer-test`, `test/checkout-installer-test`,
+  `test/release-asset-upload-test` and `test/clean-env-test` also run under
+  macOS stock `/bin/bash` 3.2 in separate jobs.
 - `./.github/actions/shellcheck-inventory/run.sh "$PWD" .github/shellcheck-files.txt`:
   fails on any shell program missing from the inventory (untracked files
   included) and on stale rows.

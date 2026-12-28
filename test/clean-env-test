@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# clean-env-test: a test that test-start/clean-env.sh starts has nothing of the
+# person who runs it: no variable, no home, no live server and no way to root.
+
+set -uo pipefail
+# shellcheck source=test/unprivileged.sh
+. "$(dirname -- "$0")/unprivileged.sh" || exit 1
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
+tmp=$(mktemp -d) || exit 1
+tmp=$(CDPATH='' cd -- "$tmp" && pwd -P) || exit 1
+tmux_server=
+cleanup() {
+  [[ -z $tmux_server ]] || TMUX_TMPDIR=$tmux_server tmux -L default kill-server 2>/dev/null
+  rm -rf -- "${tmp:?}"
+}
+trap cleanup EXIT
+
+fail() {
+  printf 'not ok - %s\n' "$1" >&2
+  [[ -z ${2:-} ]] || printf '%s\n' "$2" >&2
+  exit 1
+}
+pass() { printf 'ok - %s\n' "$1"; }
+
+person=$tmp/person
+suites=$tmp/repo/test
+mkdir -p "$person" "$suites/lib" "$tmp/tmp" || exit 1
+cp "$root/test-start/clean-env.sh" "$suites/lib/" || exit 1
+start=$suites/lib/clean-env.sh
+
+conf() { printf '%s\n' "$@" >"$suites/lib/clean-env.conf"; }
+
+# suite NAME: a suite with the commands on standard input.
+suite() {
+  # shellcheck disable=SC2016 # the text of the command, not its result
+  {
+    printf '%s\n' '#!/usr/bin/env bash' '. "$(dirname "$0")/lib/clean-env.sh" || exit 1'
+    cat
+  } >"$suites/$1"
+}
+
+# as_person [NAME=VALUE...] COMMAND...: as someone would start it from a shell.
+as_person() {
+  env -i PATH="$PATH" HOME="$person" TMPDIR="$tmp/tmp" SHLVL=1 "$@" 2>&1
+}
+
+has() { [[ $'\n'$1$'\n' == *$'\n'"$2"$'\n'* ]]; }
+
+conf '# Switches of this repository.' 'EXAMPLE_TEST_FAST  # quick' '' 'EXAMPLE_TEST_*'
+suite show <<'E2'
+env
+E2
+
+# --- variables ---------------------------------------------------------------
+# shellcheck disable=SC2329 # exported
+planted_function() { printf 'planted-value\n'; }
+export -f planted_function
+# A file that a shell reads before the suite can still set a variable.
+printf 'export EXAMPLE_LATE=planted-value\n' >"$tmp/planted"
+function_name=$(env | sed -n 's/^\(BASH_FUNC_planted_function[^=]*\)=.*/\1/p')
+output=$(as_person EXAMPLE_TOKEN=planted-value EXAMPLE_TOKEN_FILE=planted-value \
+  'odd-name=planted-value' "${function_name:-planted_function}=() { echo planted-value; }" \
+  BASH_ENV="$tmp/planted" XDG_CONFIG_HOME=/planted-value LANG=C EXAMPLE_TEST_FAST=yes \
+  LD_PRELOAD= "$BASH" "$suites/show")
+[[ $output != *planted* ]] || fail 'a variable of the caller reached the test' "$output"
+unset -f planted_function
+has "$output" LANG=C || fail 'a listed variable did not reach the test' "$output"
+has "$output" EXAMPLE_TEST_FAST=yes || fail 'a variable of clean-env.conf did not reach the test' "$output"
+[[ $output != *TEST_ENV_CLEAN_PID* && $output != *_clean_env* ]] ||
+  fail 'the start file left something of its own behind' "$output"
+# shellcheck disable=SC2016 # for the shell that it starts
+level=$(as_person SHLVL=5 "$BASH" -c 'echo $SHLVL')
+has "$(as_person SHLVL=5 "$BASH" "$suites/show")" "SHLVL=$((level + 1))" ||
+  fail 'Bash can take a suite for a remote login, because SHLVL is gone'
+# The mark of another process, such as a parent, proves nothing.
+output=$(as_person TEST_ENV_CLEAN_PID=1 EXAMPLE_TOKEN=planted-value "$BASH" "$suites/show")
+[[ $output == *HOME=/dev/null/home* && $output != *planted* ]] ||
+  fail 'a suite takes the mark of another process for its own' "$output"
+# A check of a tool that the shared workflows installed would skip without these.
+names=$(grep -ohE '(CI|MISE)_[A-Z_]+=' "$root/.github/actions/shell-ci-prereqs/lib.sh" \
+  "$root/.github/workflows/_shell-platforms.yml" | grep -v TOKEN | sort -u)
+[[ $names == *CI_TMUX_PINNED_BIN=* ]] || fail 'the shared workflows hand no tool to a test' "$names"
+for name in $names; do
+  has "$(as_person "${name}handed" "$BASH" "$suites/show")" "${name}handed" ||
+    fail "a test does not get $name of the shared workflows"
+done
+pass 'a test gets the listed variables and no other'
+
+suite args <<'E2'
+printf '%s|' "$#" "$@"
+printf '%s\n' "$-" "$0"
+E2
+output=$(as_person "$BASH" -eu "$suites/args" one '' 'two  three')
+[[ $output == '3|one||two  three|'*e*u*$'\n'"$suites/args" ]] ||
+  fail 'arguments or options of a suite changed' "$output"
+output=$(as_person "$BASH" -x "$suites/args")
+[[ $output == *'+ printf'* ]] || fail 'a suite lost its trace' "$output"
+output=$(cd "$suites" && as_person "$BASH" args one)
+[[ $output == *$'\n'args ]] || fail 'a suite with a relative path has another name' "$output"
+output=$(cd "$tmp/repo" && as_person CDPATH=. "$BASH" test/args one)
+[[ $output == *$'\n'test/args ]] || fail 'a suite below the folder has another name' "$output"
+suite status <<'E2'
+exit 7
+E2
+as_person "$BASH" "$suites/status" >/dev/null
+[[ $? == 7 ]] || fail 'the result of a suite changed'
+pass 'arguments, options, path and result of a suite stay the same'
+
+output=$(as_person LD_PRELOAD=/planted.so:/none/libtermux-exec-ld-preload.so "$BASH" "$suites/show")
+[[ $output == *LD_PRELOAD=/none/libtermux-exec-ld-preload.so* && $output != *$'\n'LD_PRELOAD=*planted* ]] ||
+  fail 'the preload of Termux is not the only one that stays' "$output"
+pass 'of the preloads, only the one of Termux stays'
+
+# --- clean-env.conf ----------------------------------------------------------
+output=$(as_person EXAMPLE_TEST_SLOW=1 "$BASH" "$suites/show")
+[[ $? == 1 && $output == *'EXAMPLE_TEST_SLOW is set, but clean-env.conf does not list it'* ]] ||
+  fail 'a switch that is not listed was dropped without a word' "$output"
+output=$(as_person EXAMPLE_TESTING=1 "$BASH" "$suites/show") || fail 'a name outside of the prefix counts' "$output"
+for line in 'TWO NAMES' 'NAME;' '*' '_*' 'EXAMPLE*' 'EX_*_*' '1ST' HOME TEST_HOST_HOME \
+  TEST_ENV_CLEAN_PID EXAMPLE_TOKEN EXAMPLE_API_KEY EXAMPLE_SECRET EXAMPLE_CREDENTIAL \
+  EXAMPLE_PASSWORD EXAMPLE_AUTH EXAMPLE_PAT EXAMPLE_NETRC; do
+  conf "$line"
+  output=$(as_person "$BASH" "$suites/show")
+  [[ $? == 1 && $output == 'clean-env.sh: '* ]] || fail "clean-env.conf can hold '$line'" "$output"
+done
+output=$(as_person "$BASH" "$start" --run env)
+[[ $? == 1 && $output == 'clean-env.sh: '* ]] || fail '--run starts after a mistake in clean-env.conf' "$output"
+rm "$suites/lib/clean-env.conf"
+output=$(as_person "$BASH" "$suites/show")
+[[ $? == 1 && $output == *'cannot read'* ]] || fail 'a suite starts without clean-env.conf' "$output"
+printf 'EXAMPLE_TEST_FAST' >"$suites/lib/clean-env.conf"
+has "$(as_person EXAMPLE_TEST_FAST=yes "$BASH" "$suites/show")" EXAMPLE_TEST_FAST=yes ||
+  fail 'a last line without its end is lost'
+conf 'EXAMPLE_TEST_FAST' 'EXAMPLE_TEST_*'
+pass 'a mistake in clean-env.conf, or a switch that it lacks, stops the suite'
+
+# --- home and live services --------------------------------------------------
+closed='TMUX_TMPDIR=/dev/null HERDR_SOCKET_PATH=/dev/null/herdr.sock
+  HERDR_CLIENT_SOCKET_PATH=/dev/null/herdr-client.sock BROWSER=false DBUS_SESSION_BUS_ADDRESS=disabled:'
+output=$(as_person TMUX_TMPDIR="$tmp" TMUX="$tmp/default,1,0" HERDR_SOCKET_PATH="$tmp/live" \
+  BROWSER=firefox DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/bus" "$BASH" "$suites/show")
+for line in HOME=/dev/null/home "TEST_HOST_HOME=$person" $closed; do
+  has "$output" "$line" || fail "a suite starts without $line" "$output"
+done
+[[ $output != *$'\n'TMUX=* ]] || fail 'a suite knows the tmux session of its caller' "$output"
+has "$(as_person TEST_HOST_HOME=/elsewhere "$BASH" "$suites/show")" HOME=/dev/null/home ||
+  fail 'a TEST_HOST_HOME of the caller lets a suite keep the real home'
+suite write <<'E2'
+mkdir -p "$HOME/.config" 2>/dev/null && exit 3
+: 2>/dev/null >"$HOME/file" && exit 3
+exit 0
+E2
+as_person "$BASH" "$suites/write" >/dev/null || fail 'a suite can write into its first HOME'
+[[ -z $(ls -A "$person") ]] || fail 'a suite wrote into the home of its caller'
+pass 'a suite has no home and no live server of its caller'
+
+suite parent <<'E2'
+mkdir -p "$TMPDIR/own" || exit 1
+export HOME=$TMPDIR/own TMUX_TMPDIR=$TMPDIR/own XDG_STATE_HOME=$TMPDIR/own/state
+unset HERDR_SOCKET_PATH
+"$BASH" "$(dirname "$0")/show"
+E2
+output=$(as_person "$BASH" "$suites/parent")
+for line in "HOME=$tmp/tmp/own" "TMUX_TMPDIR=$tmp/tmp/own" "XDG_STATE_HOME=$tmp/tmp/own/state" \
+  "TEST_HOST_HOME=$person" HERDR_SOCKET_PATH=/dev/null/herdr.sock; do
+  has "$output" "$line" || fail "a suite that another one starts has no $line" "$output"
+done
+# A runner that sets none of these starts its suites like a person would.
+suite runner <<'E2'
+export EXAMPLE_TEST_INTERNAL=1
+"$BASH" "$(dirname "$0")/show"
+E2
+output=$(as_person "$BASH" "$suites/runner") || fail 'what a suite exports counts as a switch of its caller' "$output"
+has "$output" EXAMPLE_TEST_INTERNAL=1 || fail 'a suite does not hear what its runner found' "$output"
+if ! has "$output" "TEST_HOST_HOME=$person" || ! has "$output" HOME=/dev/null/home; then
+  fail 'a suite below a runner knows another home' "$output"
+fi
+# On macOS, TMPDIR ends in a slash and is a link into /private.
+for line in "$tmp/tmp/ $tmp/tmp/own" "$tmp/tmp /private$tmp/tmp/own"; do
+  output=$(as_person TEST_HOST_HOME="$person" TMPDIR="${line% *}" HOME="${line#* }" "$BASH" "$suites/show")
+  has "$output" "HOME=${line#* }" || fail "a suite loses the home ${line#* } that another one gave it" "$output"
+done
+pass 'a suite can give another one a home and servers of its own'
+
+mkdir -p "$person/.local/share/mise" "$person/.cargo"
+output=$(as_person CARGO_HOME=/chosen "$BASH" "$suites/show")
+if ! has "$output" "MISE_DATA_DIR=$person/.local/share/mise" || ! has "$output" CARGO_HOME=/chosen ||
+  [[ $output == *RUSTUP_HOME* ]]; then
+  fail 'a tool manager does not find its folders' "$output"
+fi
+pass 'the tool managers of the caller still find their programs'
+
+if command -v tmux >/dev/null 2>&1; then
+  # A private server in the place where the caller's would be.
+  # Only once it exists: without it, tmux would use the folder of the live one.
+  mkdir -m 700 "$tmp/tmux" || exit 1
+  tmux_server=$tmp/tmux
+  suite tmux <<'E2'
+tmux list-sessions
+E2
+  if (unset TMUX && TMUX_TMPDIR=$tmux_server tmux -L default -f /dev/null new-session -d 'sleep 60') 2>/dev/null; then
+    (unset TMUX && TMUX_TMPDIR=$tmux_server tmux list-sessions) >/dev/null 2>&1 ||
+      fail 'the tmux server of this test does not answer'
+    if output=$(as_person TMUX_TMPDIR="$tmux_server" "$BASH" "$suites/tmux"); then
+      fail 'a suite reaches the tmux server of its caller' "$output"
+    fi
+    pass 'a suite does not reach the tmux server of its caller'
+  else
+    tmux_server=
+    printf 'SKIP: tmux starts no server here\n'
+  fi
+else
+  printf 'SKIP: no tmux\n'
+fi
+
+# --- without a way to root ---------------------------------------------------
+# Stand-ins show on every system how a suite starts.
+mkdir "$tmp/bin" || exit 1
+# shellcheck disable=SC2016 # for the stand-in
+printf '%s\n' '#!/bin/sh' 'echo "setpriv $1"' 'shift' 'exec "$@"' >"$tmp/bin/setpriv"
+chmod +x "$tmp/bin/setpriv"
+suite ran <<'E2'
+echo ran
+E2
+want=$'setpriv --no-new-privs\nran'
+((EUID != 0)) || want=ran
+[[ $(as_person PATH="$tmp/bin:$PATH" "$BASH" "$suites/ran") == "$want" ]] ||
+  fail 'a suite does not start once, and through setpriv only for an ordinary user'
+if ((EUID != 0)) && unshare --map-root-user true 2>/dev/null; then
+  [[ $(as_person PATH="$tmp/bin:$PATH" unshare --map-root-user "$BASH" "$suites/ran") == ran ]] ||
+    fail 'a suite that root starts does not start as before'
+fi
+printf '%s\n' '#!/bin/sh' 'exit 1' >"$tmp/bin/setpriv"
+[[ $(as_person PATH="$tmp/bin:$PATH" "$BASH" "$suites/ran") == ran ]] ||
+  fail 'a suite does not start where setpriv is refused'
+pass 'a suite starts through setpriv, unless root starts it or setpriv is refused'
+
+if ((EUID == 0)); then
+  printf 'ok - for root, nothing changes\n'
+elif setpriv --no-new-privs env >/dev/null 2>&1; then
+  suite privileges <<'E2'
+awk '$1 == "NoNewPrivs:" { print $2 }' "/proc/$$/status"
+E2
+  [[ $(as_person "$BASH" "$suites/privileges") == 1 ]] || fail 'a suite can gain privileges'
+  pass 'a suite cannot gain privileges'
+else
+  printf 'SKIP: no setpriv that works here, so a suite could become root\n'
+fi
+
+# --- as a program ------------------------------------------------------------
+output=$(as_person EXAMPLE_TOKEN=planted-value "$BASH" "$start" --run env)
+[[ $output == *HOME=/dev/null/home* && $output != *planted* ]] ||
+  fail '--run does not clean what it starts' "$output"
+test_binary=$tmp/example-0123456789abcdef
+printf '%s\n' '#!/bin/sh' env >"$test_binary"
+cp "$test_binary" "$tmp/rust_out"
+cp "$test_binary" "$tmp/example"
+chmod +x "$test_binary" "$tmp/rust_out" "$tmp/example"
+for program in "$test_binary" "$tmp/rust_out"; do
+  output=$(as_person EXAMPLE_TOKEN=planted-value "$BASH" "$start" "$program")
+  [[ $output == *HOME=/dev/null/home* && $output != *planted* ]] ||
+    fail "cargo's runner does not clean ${program##*/}" "$output"
+done
+has "$(as_person "$BASH" "$start" "$tmp/rust_out")" "RUSTDOC_DOCTEST_BIN_PATH=$tmp/rust_out" ||
+  fail 'doctests share one process, and one that exits hides the others'
+output=$(as_person EXAMPLE_TOKEN=planted-value "$BASH" "$start" "$tmp/example")
+[[ $output == *EXAMPLE_TOKEN=planted-value* && $output == *HOME=$person* ]] ||
+  fail "cargo's runner changes what 'cargo run' starts" "$output"
+as_person "$BASH" "$start" --run sh -c 'exit 7' >/dev/null
+[[ $? == 7 ]] || fail '--run changes the result'
+for program in '' "$tmp/a=b"; do
+  as_person "$BASH" "$start" --run ${program:+"$program"} >/dev/null
+  [[ $? == 2 ]] || fail "--run reports success for '$program', without starting anything"
+done
+pass "a program starts clean by --run and as cargo's test binary, but not by 'cargo run'"
