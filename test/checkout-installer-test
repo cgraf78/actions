@@ -4977,6 +4977,11 @@ development_status=0
 wait "$development_pid" || development_status=$?
 development_pid=
 cat "$tmp/development.log"
+# Android soon reuses process numbers. When a later child got the number of that
+# test, Bash has forgotten its status and says 127, so its last line decides.
+[[ "$development_status" -ne 127 ||
+  "$(tail -n 1 "$tmp/development.log")" != 'checkout-installer-development-test: ok' ]] ||
+  development_status=0
 [[ "$development_status" -eq 0 ]] ||
   fail "checkout-installer-development-test failed with status $development_status"
 

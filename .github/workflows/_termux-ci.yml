@@ -71,12 +71,12 @@ jobs:
     name: ${{ matrix.shard.name && format('Android / Termux x86_64 / {0}', matrix.shard.name) || 'Android / Termux x86_64' }}
     runs-on: ${{ fromJSON(inputs.linux-runner || '"ubuntu-24.04"') }}
     # Inner limits reserve at most 690s for SDK package installs (three 190s
-    # attempts plus 120s of backoff), 600s for boot, and 2544s for sequential
+    # attempts plus 120s of backoff), 600s for boot, and 2579s for sequential
     # ADB work, including 1440s for the runner (its GitHub API wait and the
-    # caller command), the bounded package-service wait (about 119s), two 120s
-    # install attempts, and the 35s failure-only crash-log dump. Keep at least
-    # five minutes of outer headroom for checkout, downloads, host setup, and
-    # runner overhead.
+    # caller command), 35s to read its result, the bounded package-service wait
+    # (about 119s), two 120s install attempts, and the 35s failure-only
+    # crash-log dump. Keep at least five minutes of outer headroom for checkout,
+    # downloads, host setup, and runner overhead.
     timeout-minutes: 71
     strategy:
       fail-fast: false
@@ -491,6 +491,8 @@ jobs:
           [[ -z "$github_token" ]] || export GITHUB_TOKEN="$github_token"
           unset gh_token github_token
           bash -euo pipefail "$TMPDIR/termux-ci-command"
+          # The host reads this back; nothing but a passed command gets here.
+          printf 'passed\n' >"$TMPDIR/termux-ci-result"
           RUNNER
           } >"$RUNNER_TEMP/termux-ci-runner"
           {
@@ -585,6 +587,14 @@ jobs:
           # 20 minutes for the caller, plus the runner's wait for the GitHub API.
           termux_adb 1440 shell run-as com.termux \
             files/usr/bin/bash files/usr/tmp/termux-ci-runner
+          # `adb shell` returns 0, too, when it loses the emulator before the
+          # exit status arrives. Believe only what the runner wrote last.
+          result=$(termux_adb 30 shell run-as com.termux \
+            cat files/usr/tmp/termux-ci-result) || result=''
+          if [[ "$result" != passed ]]; then
+            echo "No proof that the caller command reached its end inside Termux" >&2
+            exit 1
+          fi
           SCRIPT
           } >"$RUNNER_TEMP/termux-ci-host.sh"
           chmod 0700 "$RUNNER_TEMP/termux-ci-host.sh"

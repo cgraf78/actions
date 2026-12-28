@@ -94,6 +94,65 @@ check_android_smoke() (
   fi
 )
 
+# Run the end of the host script against the end of the runner. An emulator that
+# goes away in the middle of the caller command must not look like a pass.
+check_termux_result() (
+  local run host runner mode command want status scratch
+  run=$(yq -er \
+    '.jobs.termux.steps[] | select(.name == "Prepare Termux host runner").run' \
+    "$root/.github/workflows/_termux-ci.yml")
+  # shellcheck disable=SC2016 # The text of the script, not its values.
+  runner=$(sed -n '/^unset gh_token github_token$/,/^RUNNER$/p' <<<"$run" | sed '$d')
+  host=$(sed -n '/^echo "Running caller command inside Termux"$/,/^SCRIPT$/p' <<<"$run" | sed '$d')
+  # shellcheck disable=SC2016 # The text of the script, not its values.
+  [[ -n "$host" && "$runner" == *'"$TMPDIR/termux-ci-command"'* ]] || {
+    printf 'workflow contract failed: cannot find the caller command of Termux\n' >&2
+    return 1
+  }
+  # A second one, before the part that runs here, would count as a pass, too.
+  [[ $(grep -c "printf 'passed" <<<"$run") == 1 ]] || {
+    printf 'workflow contract failed: Termux must write its result in one place\n' >&2
+    return 1
+  }
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "${scratch:?}"' EXIT
+
+  # shellcheck disable=SC2329 # Invoked by the host script in the child Bash.
+  termux_adb() {
+    case "$*" in
+      *' cat files/usr/tmp/'*)
+        [[ "$mode" != gone ]] || return 1
+        cat "$TMPDIR/$(basename "${@: -1}")"
+        ;;
+      *)
+        local status=0
+        bash -euo pipefail -c "$runner" || status=$?
+        # When the connection drops, adb reports success.
+        [[ "$mode" != healthy ]] || return "$status"
+        ;;
+    esac
+  }
+  export -f termux_adb
+  while IFS='|' read -r mode command want; do
+    rm -f "${scratch:?}/termux-ci-result"
+    printf '%s\n' "$command" >"$scratch/termux-ci-command"
+    status=0
+    TMPDIR=$scratch mode=$mode runner=$runner BASH_ENV='' \
+      bash -euo pipefail -c "$host" >/dev/null 2>&1 || status=$?
+    [[ "$status" == "$want" ]] || {
+      printf 'workflow contract failed: Termux %s with "%s" ended with %s, not %s\n' \
+        "$mode" "$command" "$status" "$want" >&2
+      return 1
+    }
+  done <<'EOF'
+healthy|true|0
+healthy|exit 7|7
+healthy|false; true|1
+dropped|kill -9 "$PPID"|1
+gone|true|1
+EOF
+)
+
 check_required_jobs() {
   local jobs
   jobs=$(yq -o=json -I=0 '.jobs' "$root/.github/workflows/test.yml")
@@ -1039,7 +1098,8 @@ termux_sdk_window=690
 termux_emulator_boot_window=600
 termux_adb_kill_window=5
 # In order: the package-service wait, two APK installs, the launch, the
-# bootstrap poll, the copies into the sandbox, the runner, and the crash dump.
+# bootstrap poll, the copies into the sandbox, the runner, its result, and the
+# crash dump.
 termux_adb_window=$((
   119 +
   2 * (120 + termux_adb_kill_window) +
@@ -1051,6 +1111,7 @@ termux_adb_window=$((
   120 + termux_adb_kill_window +
   30 + termux_adb_kill_window +
   termux_caller_window + termux_adb_kill_window +
+  30 + termux_adb_kill_window +
   30 + termux_adb_kill_window))
 termux_overhead=$((termux_job_window - termux_sdk_window -
   termux_emulator_boot_window - termux_adb_window))
@@ -1460,6 +1521,7 @@ contracts() {
   check '.jobs.termux.steps[] | select(.name == "Prepare Termux host runner").run | split("DOTFILES_BOOTSTRAP_MODE=install-staged") | select(length == 2) | .[1] | contains("bash -euo pipefail \"$TMPDIR/termux-ci-command\"")' _termux-ci.yml
   check '.jobs.termux.steps[] | select(.name == "Prepare Termux host runner").run | contains("bash -euo pipefail \"$TMPDIR/termux-ci-command\"")' _termux-ci.yml
   check '.jobs.termux.steps[] | select(.name == "Prepare Termux host runner").run | contains("[[ \"$setup\" == none ]]") | not' _termux-ci.yml
+  check_termux_result
   check ".jobs.termux.steps[] | select(.name == \"Download official Termux APK\").uses == \"cgraf78/actions/.github/actions/download-release-asset@$actions_lock\"" _termux-ci.yml
   check '.jobs.termux.steps[] | select(.name == "Download official Termux APK").with.repository == "termux/termux-app"' _termux-ci.yml
   check '.jobs.termux.steps[] | select(.name == "Download official Termux APK").with.tag == "v0.118.3"' _termux-ci.yml
