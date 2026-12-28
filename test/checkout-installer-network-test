@@ -4,7 +4,7 @@ set -euo pipefail
 
 root=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+trap 'rm -rf "$tmp"' EXIT
 # shellcheck source=test/fixture-env.sh
 . "$root/test/fixture-env.sh"
 actions_fixture_path "$tmp" || exit "$?"

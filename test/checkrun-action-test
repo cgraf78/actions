@@ -13,7 +13,7 @@ fail() {
 }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+trap 'rm -rf "$tmp"' EXIT
 # shellcheck source=test/fixture-env.sh
 . "$root/test/fixture-env.sh"
 actions_fixture_path "$tmp" || exit "$?"

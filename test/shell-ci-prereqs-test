@@ -5,6 +5,25 @@ REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 PREREQS_DIR=$REPO_ROOT/.github/actions/shell-ci-prereqs
 unset GH_TOKEN GITHUB_TOKEN
 
+# shellcheck source=test/fixture-env.sh
+. "$REPO_ROOT/test/fixture-env.sh"
+host_guard=$(mktemp -d)
+mock_bin=''
+# A signal must end the suite: it would go on with the stand-ins deleted, and
+# every command below would reach the host.
+trap 'rm -rf "$host_guard" ${mock_bin:+"$mock_bin"}' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+actions_fixture_path "$host_guard" || exit "$?"
+actions_fixture_guard_host "$host_guard" || exit "$?"
+PATH="$host_guard:$PATH"
+export PATH host_guard
+[ "$(command -v sudo)" = "$host_guard/sudo" ] || {
+  printf 'not ok - the suite does not see its own sudo\n' >&2
+  exit 1
+}
+
 # shellcheck source=capability-harness/github-release.sh
 . "$REPO_ROOT/capability-harness/github-release.sh"
 
@@ -27,6 +46,12 @@ install_package_lists() {
 # shellcheck disable=SC2329 # Alpine setup invokes this test seam indirectly.
 ensure_lua_command() {
   :
+}
+
+modern_python_calls=0
+# shellcheck disable=SC2329 # The python profile invokes this test seam indirectly.
+ensure_modern_python() {
+  modern_python_calls=$((modern_python_calls + 1))
 }
 
 floor_tmux_calls=0
@@ -186,6 +211,7 @@ export PROFILES=python
 install_profile_prereqs
 assert_eq python3.11 "$dnf_pkgs" \
   'CentOS Python profile provides the supported runtime floor'
+assert_eq 1 "$modern_python_calls" 'the Python profile demands a modern python3'
 
 printf 'ok - CentOS Python profile selects a tomllib-capable runtime\n'
 
@@ -570,17 +596,15 @@ printf 'ok - Ubuntu ShellCheck profile uses pinned installer\n'
 unset -f install_package_lists
 # shellcheck source=.github/actions/shell-ci-prereqs/lib.sh
 . "$PREREQS_DIR/lib.sh"
+# Not the pass-through `sudo` below: this one is only for /usr/local/bin.
 sudo_if_available() {
-  "$@"
+  "$host_guard/sudo" "$@"
 }
 ensure_lua_command() {
   :
 }
 
 mock_bin=$(mktemp -d)
-trap 'rm -rf "$mock_bin"' EXIT HUP INT TERM
-# shellcheck source=test/fixture-env.sh
-. "$REPO_ROOT/test/fixture-env.sh"
 actions_fixture_path "$mock_bin" || exit "$?"
 command_log=$mock_bin/commands.log
 export command_log
@@ -632,6 +656,8 @@ chmod +x "$mock_bin/pacman"
 # still exercising the production prefix form used by retry_pkg.
 cat >"$mock_bin/sudo" <<'MOCK'
 #!/bin/sh
+# Only the prefix of the package manager; anything else would be for the host.
+[ "${1:-}" = env ] || exec "$host_guard/sudo" "$@"
 exec "$@"
 MOCK
 chmod +x "$mock_bin/sudo"
@@ -669,6 +695,12 @@ assert_eq \
   'modern Python fallback publishes the portable command name'
 
 printf 'ok - modern Python fallback selects the versioned runtime\n'
+
+# The step links into /usr/local/bin, so nothing below may run it for real.
+ensure_modern_python() {
+  modern_python_calls=$((modern_python_calls + 1))
+}
+modern_python_calls=0
 
 : >"$command_log"
 export MATRIX_NAME=Debian
@@ -799,6 +831,7 @@ assert_contains \
   "$(cat "$command_log")" 'checkrun Arch names only missing packages'
 assert_pacman_syncs_first 'checkrun Arch syncs before querying packages'
 unset -f install_yq_v4
+assert_eq 4 "$modern_python_calls" 'checkrun setup demands a modern python3 each time'
 
 printf 'ok - checkrun setup uses bounded package controls\n'
 
@@ -1065,3 +1098,6 @@ MOCK
 )
 
 printf 'ok - pinned ShellCheck install is verified and exported\n'
+
+actions_fixture_host_untouched "$host_guard"
+printf 'ok - the suite never reached for the host\n'
