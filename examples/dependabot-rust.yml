@@ -1,7 +1,16 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # "/" scans .github/workflows plus a root action.yml only; the glob
+    # covers local composite actions under .github/actions/* (drop it if
+    # the consumer has none), and group-by keeps one PR per action
+    # across every directory.
+    directories:
+      - /
+      - /.github/actions/*
+    groups:
+      actions:
+        group-by: dependency-name
     schedule:
       interval: weekly
       day: monday

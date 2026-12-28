@@ -131,4 +131,29 @@ jobs:
 EOF
 expect_pass single "$dir"
 
+# The agreement invariant depends on Dependabot scanning composite
+# actions and grouping one action across directories (actions#238).
+# Exact shape: presence-only checks false-pass drift edits that break
+# grouping (patterns/exclude-patterns/update-types/applies-to, an
+# earlier catch-all group, exclude-paths, ignore-all).
+for config in "$root/.github/dependabot.yml" "$root"/examples/dependabot*.yml; do
+  # dependabot-automerge.yml is a workflow template, not a config.
+  case "$config" in *dependabot-automerge.yml) continue ;; esac
+  yq -e '
+    ([.updates[] | select(."package-ecosystem" == "github-actions")] | length) == 1 and
+    ([.updates[] | select(."package-ecosystem" == "github-actions" and
+      ((.directories | length) == 2 and (.directories | contains(["/", "/.github/actions/*"]))) and
+      (has("directory") | not) and
+      (has("exclude-paths") | not) and
+      (has("allow") | not) and
+      ((."open-pull-requests-limit" // 5) > 0) and
+      ((.ignore | length) == 1 and .ignore[0]."dependency-name" == "cgraf78/actions") and
+      ((.groups | length) == 1) and
+      ([.groups[] | select(
+        ((keys | length) == 1 and (keys | contains(["group-by"]))) and
+        ."group-by" == "dependency-name")] | length) == 1
+    )] | length) == 1
+  ' "$config" >/dev/null || fail "dependabot composite coverage missing in $config"
+done
+
 printf 'uses-pin-policy-test: ok\n'
