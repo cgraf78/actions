@@ -800,8 +800,26 @@ _release_repo() {
 }
 
 mkdir -p "$tmp/release-github-bin"
+# RELEASE_TEST_RUNS holds the answer about the Tests runs, one row for each run
+# as the query prints it; unset, the commit asked for has one green run.
+# RELEASE_TEST_GH_CALLS records every call to the API.
 cat >"$tmp/release-github-bin/gh" <<'EOF'
 #!/usr/bin/env bash
+if [[ "${1:-}" == api ]]; then
+  [[ -z "${RELEASE_TEST_GH_CALLS:-}" ]] || printf '%s\n' "$*" >>"$RELEASE_TEST_GH_CALLS"
+  case " $* " in
+    *' --method POST '*) exit "${RELEASE_TEST_COMMENT_STATUS:-0}" ;;
+    *) [[ "${RELEASE_TEST_RUNS_STATUS:-0}" == 0 ]] || exit "$RELEASE_TEST_RUNS_STATUS" ;;
+  esac
+  if [[ -n "${RELEASE_TEST_RUNS+set}" ]]; then
+    printf '%b' "$RELEASE_TEST_RUNS"
+  else
+    sha=''
+    for word; do [[ "$word" != head_sha=* ]] || sha=${word#head_sha=}; done
+    printf '%s\t1\tcompleted\tsuccess\thttps://example.invalid/run\n' "$sha"
+  fi
+  exit
+fi
 printf 'release not found\n' >&2
 exit 1
 EOF
@@ -836,7 +854,7 @@ chmod 0755 "$tmp/unauthenticated-gh-bin/gh"
 rc=0
 (cd "$fx" && env PATH="$tmp/unauthenticated-gh-bin:$PATH" \
   scripts/release.sh --dry-run) >/dev/null 2>&1 || rc=$?
-_assert_exit "cut: unavailable optional GitHub CLI does not block a release" 0 "$rc"
+_assert_exit "cut: a GitHub CLI without a login blocks a release" 1 "$rc"
 
 if git -C "$fx" rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
   _pass "cut: dry-run recreates the missing remote-tracking branch"
@@ -966,6 +984,190 @@ _assert_contains "cut: publishes the reused tag" "release: pushed tag $want_tag"
 git -C "$fx" tag -d "$want_tag" >/dev/null
 git -C "$fx" push --quiet origin ":refs/tags/$want_tag"
 
+# Only a commit whose Tests are finished and green on main may be released.
+# _cut_runs ROWS ARGUMENTS...: run release.sh against these runs; sets rc and out.
+_cut_runs() {
+  local rows=$1
+  shift
+  rc=0
+  : >"$tmp/gh-calls"
+  out=$(cd "$fx" && env RELEASE_TEST_RUNS="$rows" RELEASE_TEST_GH_CALLS="$tmp/gh-calls" \
+    scripts/release.sh "$@" 2>&1) || rc=$?
+}
+# _assert_no_tag NAME: neither a local tag nor one on the remote.
+_assert_no_tag() {
+  if git -C "$fx" rev-parse -q --verify "refs/tags/$want_tag" >/dev/null ||
+    git ls-remote --exit-code --tags "$tmp/cut-origin.git" "refs/tags/$want_tag" >/dev/null 2>&1; then
+    _fail "$1: no tag"
+  else
+    _pass "$1: no tag"
+  fi
+}
+_run_row() { printf '%s\\t%s\\t%s\\t%s\\thttps://example.invalid/%s\\n' "$commit" "$1" "$2" "$3" "$4"; }
+green=$(_run_row 1 completed success green)
+while IFS='|' read -r name rows want; do
+  _cut_runs "$rows" --push
+  _assert_exit "tested: $name: refused" 1 "$rc"
+  _assert_contains "tested: $name: says why" "$want" "$out"
+  _assert_no_tag "tested: $name"
+done <<EOF
+no run||no finished Tests run on main for $commit
+only a skipped run|$(_run_row 1 completed skipped s)|no finished Tests run on main
+only a neutral run|$(_run_row 1 completed neutral n)|no finished Tests run on main
+only a stale run|$(_run_row 1 completed stale o)|no finished Tests run on main
+only a cancelled run|$(_run_row 1 completed cancelled c)|no finished Tests run on main
+a run in progress|$(_run_row 1 in_progress none going)|have not finished on main: https://example.invalid/going
+a queued run|$(_run_row 1 queued none q)|have not finished on main
+a failed run|$(_run_row 1 completed failure bad)|ended with failure on main: https://example.invalid/bad
+a run out of time|$(_run_row 1 completed timed_out t)|ended with timed_out on main
+an unknown end|$(_run_row 1 completed surprise s)|ended with surprise on main
+red after a rerun|$(_run_row 2 completed failure again)|ended with failure on main: https://example.invalid/again
+a rerun in progress|$(_run_row 2 in_progress none again)|have not finished on main: https://example.invalid/again
+green, but a rerun in progress|$green$(_run_row 2 in_progress none again)|have not finished on main: https://example.invalid/again
+green, but red before|$green$(_run_row 1 completed failure bad)|ended with failure on main
+green, but another red after a rerun|$green$(_run_row 3 completed failure again)|ended with failure on main
+green for another commit|0000000000000000000000000000000000000000\\t1\\tcompleted\\tsuccess\\tu\\n|no finished Tests run on main
+EOF
+_cut_runs "$(_run_row 1 completed failure bad)" --dry-run
+_assert_exit "tested: a dry run is refused, too" 1 "$rc"
+for rows in "$green" "$(_run_row 1 completed cancelled c)$green" "$(_run_row 1 in_progress none going)$green"; do
+  _cut_runs "$rows" --push --dry-run
+  _assert_exit "tested: a green run is enough beside ${rows#"$commit"}" 0 "$rc"
+done
+_cut_runs "$green" --push --dry-run
+_assert_eq "tested: no rerun, no word about one" "" "$(grep 'after a rerun' <<<"$out")"
+# The retry controller reruns a failed download or runner on purpose.
+for rows in "$(_run_row 2 completed success again)" "$green$(_run_row 2 completed success again)"; do
+  _cut_runs "$rows" --push --dry-run
+  _assert_exit "tested: green after a rerun is enough" 0 "$rc"
+  _assert_contains "tested: a rerun is named" \
+    "release: Tests are green on main after a rerun (attempt 2): https://example.invalid/again" "$out"
+done
+calls=$(<"$tmp/gh-calls")
+_assert_contains "tested: asks about the configured repository" "repos/cgraf78/tool/actions/runs" "$calls"
+_assert_contains "tested: only reads" "api --method GET " "$calls"
+_assert_contains "tested: asks about this commit" "head_sha=$commit" "$calls"
+_assert_contains "tested: asks about the release branch" "branch=main" "$calls"
+
+rc=0
+out=$(cd "$fx" && env RELEASE_TEST_RUNS_STATUS=1 scripts/release.sh --push 2>&1) || rc=$?
+_assert_exit "tested: a refused question blocks" 1 "$rc"
+_assert_contains "tested: a refused question is named" "cannot read the Tests runs of $commit from GitHub (gh exit 1)" "$out"
+_assert_no_tag "tested: a refused question"
+
+mkdir -p "$tmp/slow-gh-bin"
+cat >"$tmp/slow-gh-bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" != api ]] || exec sleep 60
+printf 'release not found\n' >&2
+exit 1
+EOF
+chmod +x "$tmp/slow-gh-bin/gh"
+rc=0
+started=$SECONDS
+out=$(cd "$fx" && env PATH="$tmp/slow-gh-bin:$PATH" RELEASE_NETWORK_TIMEOUT_SECONDS=1 \
+  RELEASE_NETWORK_KILL_AFTER_SECONDS=1 scripts/release.sh --push 2>&1) || rc=$?
+_assert_exit "tested: a silent GitHub blocks" 1 "$rc"
+_assert_contains "tested: a silent GitHub is named" "did not answer in time" "$out"
+if ((SECONDS - started < 30)); then
+  _pass "tested: a silent GitHub is not awaited"
+else
+  _fail "tested: a silent GitHub is not awaited"
+fi
+
+# The filter runs inside gh; give it an answer with every kind of run.
+if command -v jq >/dev/null 2>&1; then
+  mkdir -p "$tmp/jq-gh-bin"
+  cat >"$tmp/jq-gh-bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == api ]] || { printf 'release not found\n' >&2; exit 1; }
+# One line for each page; without --paginate gh prints only the first.
+[[ " $* " == *' --paginate '* ]] || RELEASE_TEST_JSON=${RELEASE_TEST_JSON%%$'\n'*}
+while (($#)); do
+  [[ "$1" != --jq ]] || filter=$2
+  shift
+done
+jq -r "$filter" <<<"$RELEASE_TEST_JSON"
+EOF
+  chmod +x "$tmp/jq-gh-bin/gh"
+  while IFS='|' read -r name workflow event want; do
+    json="{\"workflow_runs\":[{\"name\":\"$workflow\",\"event\":\"$event\",\"head_sha\":\"$commit\",\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"u\"}]}"
+    rc=0
+    (cd "$fx" && env PATH="$tmp/jq-gh-bin:$PATH" RELEASE_TEST_JSON="$json" scripts/release.sh --dry-run) >/dev/null 2>&1 || rc=$?
+    _assert_exit "tested: $name" "$want" "$rc"
+  done <<'EOF'
+a push counts|Tests|push|0
+a schedule counts|Tests|schedule|0
+a run by hand counts|Tests|workflow_dispatch|0
+a pull request does not count|Tests|pull_request|1
+another workflow does not count|Release|push|1
+EOF
+  rc=0
+  json="{\"workflow_runs\":[{\"name\":\"Tests\",\"event\":\"push\",\"head_sha\":\"$commit\",\"run_attempt\":1,\"status\":\"in_progress\",\"conclusion\":null,\"html_url\":\"u\"}]}"
+  out=$(cd "$fx" && env PATH="$tmp/jq-gh-bin:$PATH" RELEASE_TEST_JSON="$json" scripts/release.sh --dry-run 2>&1) || rc=$?
+  _assert_contains "tested: a run without a result is in progress" "have not finished" "$out"
+  # The red run is on the second page.
+  run="\"name\":\"Tests\",\"event\":\"push\",\"head_sha\":\"$commit\",\"run_attempt\":1,\"status\":\"completed\",\"html_url\":\"u\""
+  json="{\"workflow_runs\":[{$run,\"conclusion\":\"success\"}]}"$'\n'"{\"workflow_runs\":[{$run,\"conclusion\":\"failure\"}]}"
+  rc=0
+  out=$(cd "$fx" && env PATH="$tmp/jq-gh-bin:$PATH" RELEASE_TEST_JSON="$json" scripts/release.sh --dry-run 2>&1) || rc=$?
+  _assert_exit "tested: a red run on the second page blocks" 1 "$rc"
+  _assert_contains "tested: a red run on the second page is named" "ended with failure" "$out"
+fi
+
+# The way out for an emergency is explicit and leaves a trace first.
+bad=$(_run_row 1 completed failure bad)
+_cut_runs "$bad" --untested why
+_assert_exit "untested: needs --push" 2 "$rc"
+for reason in '' '  ' --dry-run; do
+  _cut_runs "$bad" --push --untested "$reason"
+  _assert_exit "untested: needs a reason, not '$reason'" 2 "$rc"
+done
+_assert_no_tag "untested: without a reason"
+_cut_runs "$bad" --push --dry-run --untested 'GitHub runners are down'
+_assert_exit "untested: a dry run passes" 0 "$rc"
+_assert_contains "untested: a dry run says so" "would release untested (Tests ended with failure" "$out"
+_assert_eq "untested: a dry run leaves no comment" "" "$(grep -- '--method POST' "$tmp/gh-calls")"
+export RELEASE_TEST_COMMENT_STATUS=1
+_cut_runs "$bad" --push --untested 'GitHub runners are down'
+unset RELEASE_TEST_COMMENT_STATUS
+_assert_exit "untested: no release without the trace" 1 "$rc"
+_assert_no_tag "untested: without the trace"
+# The question gets its answer, the comment does not.
+cat >"$tmp/slow-gh-bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[[ " $* " != *' --method POST '* ]] || exec sleep 60
+[[ "$1" == api ]] || printf 'release not found\n' >&2
+[[ "$1" == api ]]
+EOF
+rc=0
+started=$SECONDS
+out=$(cd "$fx" && env PATH="$tmp/slow-gh-bin:$PATH" RELEASE_NETWORK_TIMEOUT_SECONDS=1 \
+  RELEASE_NETWORK_KILL_AFTER_SECONDS=1 scripts/release.sh --push --untested why 2>&1) || rc=$?
+_assert_exit "untested: a comment without an answer blocks" 1 "$rc"
+_assert_contains "untested: a comment without an answer is named" "did not confirm the comment" "$out"
+_assert_no_tag "untested: a comment without an answer"
+if ((SECONDS - started < 30)); then
+  _pass "untested: a comment without an answer is not awaited"
+else
+  _fail "untested: a comment without an answer is not awaited"
+fi
+_cut_runs "$bad" --push --untested 'GitHub runners are down'
+_assert_exit "untested: releases" 0 "$rc"
+_assert_contains "untested: warns" "WARNING: releasing untested: Tests ended with failure" "$out"
+_assert_contains "untested: pushes the tag" "release: pushed tag $want_tag" "$out"
+calls=$(<"$tmp/gh-calls")
+_assert_contains "untested: comments on the commit" "repos/cgraf78/tool/commits/$commit/comments" "$calls"
+_assert_contains "untested: the comment has the reason" "Reason: GitHub runners are down" "$calls"
+_assert_contains "untested: the comment has the finding" "Check: Tests ended with failure on main: https://example.invalid/bad" "$calls"
+git -C "$fx" tag -d "$want_tag" >/dev/null
+git -C "$fx" push --quiet origin ":refs/tags/$want_tag"
+_cut_runs "$green" --push --untested 'not needed'
+_assert_exit "untested: a tested commit releases as usual" 0 "$rc"
+_assert_eq "untested: a tested commit gets no comment" "" "$(grep -- '--method POST' "$tmp/gh-calls")"
+git -C "$fx" tag -d "$want_tag" >/dev/null
+git -C "$fx" push --quiet origin ":refs/tags/$want_tag"
+
 # A published GitHub release with no matching tag still means the version is
 # taken, so the cut must stop before creating anything.
 mkdir -p "$tmp/gh-bin"
@@ -1046,12 +1248,7 @@ if [[ " $* " == *' push '* ]]; then
 fi
 exec "$RELEASE_TEST_REAL_GIT" "$@"
 EOF
-cat >"$tmp/ambiguous-git-bin/gh" <<'EOF'
-#!/usr/bin/env bash
-printf 'release not found\n' >&2
-exit 1
-EOF
-chmod 0755 "$tmp/ambiguous-git-bin/git" "$tmp/ambiguous-git-bin/gh"
+chmod 0755 "$tmp/ambiguous-git-bin/git"
 : >"$tmp/ambiguous-git-calls"
 out=$(cd "$fx" && env PATH="$tmp/ambiguous-git-bin:$PATH" \
   RELEASE_TEST_REAL_GIT="$real_git" \
