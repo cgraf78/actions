@@ -1061,7 +1061,8 @@ check_termux_api_wait() {
 }
 
 # Run the generated runner's own package step against a stub apt-get. Termux's
-# server can lack packages that its index lists; nothing else may be retried.
+# server can lack packages that its index lists, and Android can have no network
+# yet; nothing else may be retried.
 check_termux_stale_index() {
   local script step tmp rc
   script=$(yq -r '.jobs.termux.steps[] | select(.name == "Prepare Termux host runner").run' \
@@ -1072,20 +1073,36 @@ check_termux_stale_index() {
 
   # $1 names the case. $2 lists the calls that fail, as `N:COMMAND` for the Nth of
   # that name, $3 is their exit status and $4 their error. $5 is the expected
-  # status of the step and its calls, each by its first letter.
+  # status of the step and its calls, each by its first letter. In the rounds
+  # $6 (FIRST-LAST) no name resolves: apt then only warns about the index, and with
+  # $7 it has nothing to install. Unset, SECONDS counts only the stub's sleeps.
   expect_package_step() {
     local name=$1 want=$5 calls
     : >"$tmp/calls"
     rc=0
-    FAILING=" $2 " STATUS=$3 ERROR=$4 CALLS=$tmp/calls TMPDIR=$tmp bash -c '
+    FAILING=" $2 " STATUS=$3 ERROR=$4 OFFLINE=${6:-0-0} PRESENT=${7:-} CALLS=$tmp/calls TMPDIR=$tmp bash -c '
       set -euo pipefail
+      unset SECONDS
+      SECONDS=0
       package_stall_marker=stalled
       packages=(git)
       timeout() { shift 3; [[ $1 != env ]] || shift 2; "$@"; }
-      sleep() { echo "sleep $1" >>"$CALLS"; }
+      sleep() { echo "sleep $1" >>"$CALLS"; SECONDS=$((SECONDS + $1)); }
       apt-get() {
         while [[ $1 == -o ]]; do shift 2; done
         echo "$*" >>"$CALLS"
+        round=$(grep -c "^update" "$CALLS")
+        if [[ $round -ge ${OFFLINE%-*} && $round -le ${OFFLINE#*-} ]]; then
+          case $1 in
+            update) echo "W: Failed to fetch https://packages.termux.dev/InRelease  Something wicked happened resolving '"'"'packages.termux.dev:https'"'"' (7 - No address associated with hostname)" ;;
+            install)
+              [[ -z $PRESENT ]] || return 0
+              echo "E: Unable to locate package git" >&2
+              return 100
+              ;;
+          esac
+          return 0
+        fi
         [[ $FAILING == *" $(grep -c "^$1" "$CALLS"):$1 "* ]] || return 0
         printf "%s\n" "$ERROR" >&2
         return "$STATUS"
@@ -1098,6 +1115,7 @@ check_termux_stale_index() {
     calls=${calls//full-upgrade -y,/f}
     calls=${calls//install -y git,/i}
     calls=${calls//sleep 45,/s}
+    calls=${calls//sleep 10,/w}
     [[ "$rc $calls" == "$want" ]] &&
       [[ $rc -ne 0 || $(tail -n 1 "$tmp/output") == installed ]] || {
         printf 'workflow contract failed: Termux packages, %s: got "%s", want "%s"\n' \
@@ -1123,6 +1141,44 @@ check_termux_stale_index() {
   expect_package_step 'refused file' 1:install 100 "$refused" '100 ufi' || return 1
   expect_package_step 'missing index' 1:update 100 "$unlisted" '100 u' || return 1
   expect_package_step 'broken packages' 1:install 100 "$broken" '100 ufi' || return 1
+  # Android has booted before its network is up.
+  local unreachable='E: Failed to fetch https://packages.termux.dev/git.deb  Cannot initiate the connection to packages.termux.dev:443 (192.0.2.1). - connect (101: Network is unreachable)'
+  expect_package_step 'no name resolves yet' '' 0 '' '0 ufiwufiwufi' 1-2 || return 1
+  grep -Fxq '::notice::Android has no network yet (10s after the first try); trying again in 10s' "$tmp/output" || {
+    echo 'workflow contract failed: the wait for the network in Termux is not explained' >&2
+    cat "$tmp/output" >&2
+    return 1
+  }
+  # The later rerun of failed jobs reads apt's last errors in the log.
+  ! grep -Eq '^[EW]: ' "$tmp/output" || {
+    echo 'workflow contract failed: a Termux network wait that ended well leaves errors in the log' >&2
+    cat "$tmp/output" >&2
+    return 1
+  }
+  expect_package_step 'no name resolves yet, nothing to install' '' 0 '' '0 ufiwufi' 1-1 present || return 1
+  local cause
+  for cause in "$unreachable" \
+    'E: Failed to fetch https://packages.termux.dev/git.deb  Temporary failure resolving packages.termux.dev' \
+    'E: Failed to fetch https://packages.termux.dev/git.deb  Could not resolve host: packages.termux.dev'; do
+    expect_package_step "no network yet: $cause" 1:install 100 "$cause" '0 ufiwufi' || return 1
+  done
+  expect_package_step 'network error of a package script' 1:install 100 \
+    'E: git: postinst: Network is unreachable' '100 ufi' || return 1
+  expect_package_step 'late network, then a missing file' 2:install 100 "$missing" '0 ufiwufisufi' 1-1 || return 1
+  expect_package_step 'missing file, then no network for long' '1:install' 100 "$missing" \
+    "100 ufis$(printf 'ufiw%.0s' {1..18})ufi" '2-99' || return 1
+  expect_package_step 'no network at all' '' 0 '' \
+    "100 $(printf 'ufiw%.0s' {1..18})ufi" 1-99 || return 1
+  # The last round shows its errors, so that the later rerun knows the cause.
+  [[ $(grep -c '^W: Failed to fetch' "$tmp/output") -eq 1 &&
+    $(tail -n 1 "$tmp/output") == 'E: Unable to locate package git' ]] || {
+      echo 'workflow contract failed: a Termux job without a network does not end with its errors' >&2
+      cat "$tmp/output" >&2
+      return 1
+    }
+  expect_package_step 'no network at all, nothing to install' '' 0 '' \
+    "0 $(printf 'ufiw%.0s' {1..18})ufi" 1-99 present || return 1
+  expect_package_step 'deadline without a network' 1:install 124 "$unreachable" '124 ufi' || return 1
   expect_package_step 'deadline' 1:install 124 "$missing" '124 ufi' || return 1
   grep -Fxq stalled "$tmp/output" || {
     echo 'workflow contract failed: a Termux package deadline has no marker' >&2
@@ -1211,11 +1267,12 @@ check_termux_cores() {
 }
 
 # The live Termux job reserves 20 minutes for caller code, plus four for the
-# wait for the GitHub API that runs in the same ADB window. Prove the explicit
+# wait for the GitHub API and 190s for the wait for Android's network, which
+# run in the same ADB window. Prove the explicit
 # emulator boot and every sequential ADB window still leave five minutes for
 # checkout, APK download, host preparation, and runner overhead under the cap.
-termux_job_window=$((71 * 60))
-termux_caller_window=1440
+termux_job_window=$((74 * 60))
+termux_caller_window=1630
 termux_sdk_window=690
 termux_emulator_boot_window=600
 termux_adb_kill_window=5
@@ -1580,7 +1637,7 @@ contracts() {
   check '.on.workflow_call.inputs."dotfiles-shdeps-update-policy".default == "config"' _termux-ci.yml
   check '.on.workflow_call.inputs."dotfiles-shdeps-update-policy".required == false' _termux-ci.yml
   check '.on.workflow_call.inputs."dotfiles-shdeps-update-policy".type == "string"' _termux-ci.yml
-  check '.jobs.termux."timeout-minutes" == 71' _termux-ci.yml
+  check '.jobs.termux."timeout-minutes" == 74' _termux-ci.yml
   check '.jobs.termux.steps[] | select(.name == "Run caller tests in Termux").with."emulator-boot-timeout" == 600' _termux-ci.yml
   # Android 11's misaligned GWP-ASan blocks crash Rust callers at random.
   check '.jobs.termux.steps[] | select(.name == "Run caller tests in Termux").with."api-level" >= 31' _termux-ci.yml
