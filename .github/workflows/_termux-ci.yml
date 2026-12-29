@@ -71,13 +71,13 @@ jobs:
     name: ${{ matrix.shard.name && format('Android / Termux x86_64 / {0}', matrix.shard.name) || 'Android / Termux x86_64' }}
     runs-on: ${{ fromJSON(inputs.linux-runner || '"ubuntu-24.04"') }}
     # Inner limits reserve at most 690s for SDK package installs (three 190s
-    # attempts plus 120s of backoff), 600s for boot, and 2579s for sequential
-    # ADB work, including 1440s for the runner (its GitHub API wait and the
-    # caller command), 35s to read its result, the bounded package-service wait
-    # (about 119s), two 120s install attempts, and the 35s failure-only
-    # crash-log dump. Keep at least five minutes of outer headroom for checkout,
-    # downloads, host setup, and runner overhead.
-    timeout-minutes: 71
+    # attempts plus 120s of backoff), 600s for boot, and 2769s for sequential
+    # ADB work, including 1630s for the runner (its waits for the network and
+    # the GitHub API, and the caller command), 35s to read its result, the
+    # bounded package-service wait (about 119s), two 120s install attempts, and
+    # the 35s failure-only crash-log dump. Keep at least five minutes of outer
+    # headroom for checkout, downloads, host setup, and runner overhead.
+    timeout-minutes: 74
     strategy:
       fail-fast: false
       matrix:
@@ -372,21 +372,47 @@ jobs:
               termux_pkg "${apt_change[@]}" full-upgrade -y &&
               termux_pkg "${apt_change[@]}" install -y "${packages[@]}"
           }
-          # While Termux publishes new packages, its server can answer 404 for files
-          # that the index it has just sent lists. Apt does not try again then, and
-          # the same index would name the same files: wait, and start over with a
-          # new one. Every other failure keeps its status at once.
+          # Two errors go away by themselves. Every other failure keeps its status
+          # at once.
+          # - Android reports that it has booted before its network is up. Until
+          #   then no name resolves. `update` only warns, and `install` either
+          #   knows no package or, when the bootstrap has them all, succeeds
+          #   without the upgrade. Try again for up to three minutes.
+          # - While Termux publishes new packages, its server can answer 404 for
+          #   files that the index it has just sent lists. Apt does not try again
+          #   then, and the same index would name the same files: wait, and start
+          #   over with a new one.
           apt_log=$TMPDIR/termux-ci-apt.log
-          for try in 1 2 3; do
+          apt_failed='^[EW]: Failed to fetch .*'
+          no_network='(Something wicked happened resolving|Temporary failure resolving|Could not resolve|Network is unreachable)'
+          try=1
+          network_start=''
+          while :; do
             rc=0
-            converge_packages 2>&1 | tee "$apt_log" || rc=$?
+            # Hold apt's errors back until it is clear that they count. The later
+            # rerun of failed jobs reads the last ones in the log: left over from
+            # a wait that ended well, they would make it take a failure of the
+            # caller for one of the network.
+            converge_packages 2>&1 | tee "$apt_log" | sed -u '/^[EW]: /d' || rc=$?
+            if [[ "$rc" -eq 0 || "$rc" -eq 100 ]] && grep -Eq "$apt_failed$no_network" "$apt_log"; then
+              : "${network_start:=$SECONDS}"
+              if ((SECONDS - network_start < 180)); then
+                printf '::notice::Android has no network yet (%ss after the first try); trying again in 10s\n' \
+                  "$((SECONDS - network_start))"
+                sleep 10
+                continue
+              fi
+            fi
+            grep '^[EW]: ' "$apt_log" || true
             [[ "$rc" -ne 0 ]] || break
-            if [[ "$rc" -ne 100 || "$try" -eq 3 ]] ||
-              ! grep -Eq '^E: Failed to fetch .*\.deb[[:space:]]+404[[:space:]]' "$apt_log"; then
+            if [[ "$rc" -eq 100 && "$try" -lt 3 ]] &&
+              grep -Eq '^E: Failed to fetch .*\.deb[[:space:]]+404[[:space:]]' "$apt_log"; then
+              printf '::notice::Termux listed packages that it did not have (try %s); fetching its index again in 45s\n' "$try"
+              try=$((try + 1))
+              sleep 45
+            else
               exit "$rc"
             fi
-            printf '::notice::Termux listed packages that it did not have (try %s); fetching its index again in 45s\n' "$try"
-            sleep 45
           done
           termux_exec_lib="$PREFIX/lib/libtermux-exec.so"
           if [[ ! -f "$termux_exec_lib" ]]; then
@@ -584,8 +610,9 @@ jobs:
             termux_adb 30 shell run-as com.termux tar -C files/usr/tmp -xf -
 
           echo "Running caller command inside Termux"
-          # 20 minutes for the caller, plus the runner's wait for the GitHub API.
-          termux_adb 1440 shell run-as com.termux \
+          # 20 minutes for the caller, plus the runner's waits for Android's
+          # network and the GitHub API.
+          termux_adb 1630 shell run-as com.termux \
             files/usr/bin/bash files/usr/tmp/termux-ci-runner
           # `adb shell` returns 0, too, when it loses the emulator before the
           # exit status arrives. Believe only what the runner wrote last.
